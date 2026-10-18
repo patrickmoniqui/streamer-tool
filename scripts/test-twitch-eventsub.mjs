@@ -40,6 +40,10 @@ try {
   globalThis.fetch = async (url, options) => { requests.push({ url, options, body: JSON.parse(options.body) }); return { ok: responseStatus === 202, status: responseStatus, json: async () => ({ message: 'Missing required scope' }) }; };
   assert.equal(eventSubSubscriptions(config, '123').length, 5);
   assert.equal(eventSubSubscriptions(config, '123')[0].condition.reward_id, 'reward-1');
+  const multiReward = structuredClone(config);
+  multiReward.triggers.reward.variants = [{ rewardId: 'reward-1', durationSeconds: 120 }, { rewardId: 'reward-2', durationSeconds: 600 }];
+  assert.equal(eventSubSubscriptions(multiReward, '123').length, 5);
+  assert.deepEqual(eventSubSubscriptions(multiReward, '123')[0].condition, { broadcaster_user_id: '123' });
   let stop = start();
   assert.equal(sockets[0].url, 'wss://eventsub.wss.twitch.tv/ws');
   welcome(sockets[0]); await flush();

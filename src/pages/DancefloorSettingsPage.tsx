@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { connectBrowserTwitch } from '../lib/twitchBrowserConnect';
 import { getBrowserTwitchIdentity, subscribeBrowserTwitch } from '../lib/twitchConnect';
 import { TwitchConnection } from '../components/TwitchConnection';
+import { DancefloorTriggerVariants } from '../components/DancefloorTriggerVariants';
 import { Dancefloor } from '../components/Dancefloor';
 import { dancefloorRequest } from '../lib/dancefloorClient';
-import { DEFAULT_DANCEFLOOR_CONFIG, validateDancefloorConfig, DANCE_TRIGGERS, dancefloorOverlayUrl, type DancefloorConfig, type DancefloorDancer, type DancefloorSnapshot, type DanceTrigger } from '../lib/dancefloor';
+import { DEFAULT_DANCEFLOOR_CONFIG, validateDancefloorConfig, DANCE_TRIGGERS, dancefloorOverlayUrl, type DancefloorConfig, type DancefloorDancer, type DancefloorSnapshot, type DancefloorVariant, type DanceTrigger } from '../lib/dancefloor';
 interface Account { login: string; transport: 'websocket'; config: DancefloorConfig; snapshot: DancefloorSnapshot }
 interface Reward { id: string; title: string; is_enabled: boolean }
 const LABELS: Record<DanceTrigger, string> = { reward: 'Channel point reward', bits: 'Bits cheer', sub: 'New subscription', resub: 'Resub announcement', gift: 'Gift giver (once per batch)' };
@@ -52,7 +53,7 @@ export function DancefloorSettingsPage() {
     return () => { stopped = true; clearInterval(interval); clearTimeout(connectionRetry); };
   }, [browserIdentity]);
   const update = <K extends keyof DancefloorConfig>(key: K, value: DancefloorConfig[K]) => setConfig(c => ({ ...c, [key]: value }));
-  const trigger = (key: DanceTrigger, field: 'enabled' | 'durationSeconds', value: boolean | number) => setConfig(c => ({ ...c, triggers: { ...c.triggers, [key]: { ...c.triggers[key], [field]: value } } }));
+  const trigger = (key: DanceTrigger, field: 'enabled' | 'variants', value: boolean | DancefloorVariant[]) => setConfig(c => ({ ...c, triggers: { ...c.triggers, [key]: { ...c.triggers[key], [field]: value } } }));
   const action = async (fn: () => Promise<void>) => {
     setBusy(true); setNotice('');
     try { await fn(); } catch (e) { setNotice((e as Error).message); } finally { setBusy(false); }
@@ -70,15 +71,14 @@ export function DancefloorSettingsPage() {
         {eventStatus.lastEvent && <p role="status">{eventStatus.lastEvent}</p>}
         <p>You can close settings after the status says Listening. Reconnect here if Twitch expires or revokes your sign-in.</p>
       </div>
-      <div className="dance-panel"><h2>2. Choose what starts a dance</h2><p>Each event adds dance time, up to five minutes per viewer. Gift recipients do not join automatically.</p>
+      <div className="dance-panel"><h2>2. Choose what starts a dance</h2><p>Each event adds dance time, up to ten minutes per viewer. Gift recipients do not join automatically.</p>
         {dirty && <p role="status">Trigger changes are not active yet. Click Save changes before redeeming a reward.</p>}
         {!browserIdentity && <p role="status">Connect with Twitch in section 1 to choose your dance triggers.</p>}
         <fieldset className="dance-trigger-controls" disabled={!browserIdentity} aria-label="Dance triggers">
         {DANCE_TRIGGERS.map(key => <div className="dance-trigger" key={key}>
           <label><input type="checkbox" checked={config.triggers[key].enabled} onChange={e => trigger(key, 'enabled', e.target.checked)}/>{LABELS[key]}</label>
-          <label className="dance-seconds"><input aria-label={`${LABELS[key]} duration in seconds`} type="number" min="1" max="300" value={config.triggers[key].durationSeconds} onChange={e => trigger(key, 'durationSeconds', Number(e.target.value))}/> sec</label>
-          {key === 'reward' && config.triggers.reward.enabled && <div className="dance-trigger-detail"><label>Existing reward<select value={config.rewardId} onChange={e => update('rewardId', e.target.value)}><option value="">Select a reward</option>{config.rewardId && !rewards.some(r => r.id === config.rewardId) && <option value={config.rewardId}>Saved reward (unavailable)</option>}{rewards.map(r => <option key={r.id} value={r.id} disabled={!r.is_enabled}>{r.title}{!r.is_enabled ? ' (disabled)' : ''}</option>)}</select></label>{rewardError && <p role="status">{rewardError}</p>}</div>}
-          {key === 'bits' && config.triggers.bits.enabled && <label className="dance-trigger-detail">Minimum Bits per cheer<input type="number" min="1" max="1000000" value={config.minimumBits} onChange={e => update('minimumBits', Number(e.target.value))}/></label>}
+          {config.triggers[key].enabled && <DancefloorTriggerVariants config={config} trigger={key} rewards={rewards} onChange={variants => trigger(key, 'variants', variants)}/>}
+          {key === 'reward' && config.triggers.reward.enabled && rewardError && <p role="status">{rewardError}</p>}
         </div>)}
         </fieldset>
       </div>
@@ -88,7 +88,7 @@ export function DancefloorSettingsPage() {
           <label>Accent color<input type="color" value={config.accentColor} onChange={e => update('accentColor', e.target.value)}/></label>
         </div>
         {([['showNames', 'Show usernames'], ['showFloor', 'Show floor graphic'], ['transparent', 'Transparent background']] as const).map(([key, title]) => <label className="dance-check" key={key}><input type="checkbox" checked={config[key]} onChange={e => update(key, e.target.checked)}/>{title}</label>)}
-        <button className="dance-button" disabled={busy || !account} onClick={() => void action(async () => { const result = await dancefloorRequest<{ warning?: string }>('/me/profile', 'PUT', validateDancefloorConfig(config)); await loadAccount(); setNotice(result.warning ? `Settings saved. ${result.warning}` : 'Changes saved. OBS will update automatically.'); })}>Save changes{dirty ? ' *' : ''}</button>
+        <button className="dance-button" disabled={busy || !account} onClick={() => void action(async () => { const result = await dancefloorRequest<{ warning?: string }>('/me/profile', 'PUT', validateDancefloorConfig(config)); await loadAccount(true); setNotice(result.warning ? `Settings saved. ${result.warning}` : 'Changes saved. OBS will update automatically.'); })}>Save changes{dirty ? ' *' : ''}</button>
         {!account && <p>Connect Twitch to save your settings and get an OBS link.</p>}
       </div>
     </section>

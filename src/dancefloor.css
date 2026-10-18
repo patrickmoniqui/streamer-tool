@@ -81,3 +81,10 @@ html:has(body.dance-overlay) { background: transparent; }
   .dance-joint { transform: rotate(var(--pose-0)); }
 }
 @media (max-width: 800px) { .dance-layout { grid-template-columns: 1fr; } .dance-preview-column { position: static; } .dance-settings { padding: 22px 16px; } .dance-header span { display: none; } .dance-title { margin-top: 32px; } }
+
+.dance-variants { flex-basis: 100%; display: grid; gap: 12px; min-width: 0; }
+.dance-variant { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; padding: 12px; background: #ffffff05; border: 1px solid #323044; border-radius: 8px; }
+.dance-variant label { display: grid; gap: 6px; flex: 1 1 110px; min-width: 0; color: #c6b8dc; }
+.dance-variant input, .dance-variant select { width: 100%; min-width: 0; box-sizing: border-box; }
+.dance-variant button { min-height: 36px; }
+.dance-variant-help { margin: 0; font-size: 12px; line-height: 1.5; }

@@ -1,4 +1,4 @@
-import type { DancefloorConfig } from './dancefloor';
+import { dancefloorVariants, type DancefloorConfig } from './dancefloor';
 export interface TwitchNotification {
   metadata: { message_id: string; message_type: 'notification'; message_timestamp: string; subscription_type: string };
   payload: { subscription: { type: string; condition: { broadcaster_user_id: string }; transport: { method: 'websocket'; session_id: string } }; event: Record<string, unknown> };
@@ -13,9 +13,10 @@ const TYPES = {
   sub: 'channel.subscribe', resub: 'channel.subscription.message', gift: 'channel.subscription.gift',
 } as const;
 export function eventSubSubscriptions(config: DancefloorConfig, broadcasterId: string) {
+  const rewardIds = [...new Set(dancefloorVariants(config, 'reward').map(rule => rule.rewardId))];
   return (Object.keys(TYPES) as Array<keyof typeof TYPES>).filter(key => config.triggers[key].enabled).map(key => ({
     type: TYPES[key], version: '1',
-    condition: { broadcaster_user_id: broadcasterId, ...(key === 'reward' ? { reward_id: config.rewardId } : {}) },
+    condition: { broadcaster_user_id: broadcasterId, ...(key === 'reward' && rewardIds.length === 1 ? { reward_id: rewardIds[0] } : {}) },
   }));
 }
 export function connectTwitchEventSub(options: {

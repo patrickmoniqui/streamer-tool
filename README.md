@@ -407,15 +407,27 @@ background connection also deletes its encrypted credential.
 
 ### Triggers, appearance, and queue
 
-Independent triggers: one existing custom reward, a minimum Bits amount per cheer,
+Independent triggers: existing custom rewards, Bits amounts per cheer,
 new non-gift subscriptions, resub chat announcements, and gift givers once per
 gift event/batch. All start off. Each defaults to 60 seconds; Bits default to a
 100-Bit minimum. Requested scopes are `channel:read:redemptions`, `bits:read`, and
 `channel:read:subscriptions`. Redemptions are observed without fulfilling or
 refunding them. Anonymous events use a generic avatar and “Anonymous” label.
 
+Use **+ Add variant** under an enabled trigger to assign different durations (1–600 seconds).
+For example, 100 Bits → 120 seconds and 1,000 Bits → 600 seconds. Only the highest
+matching threshold applies to each cheer; durations do not stack across variants.
+New subscriptions and resubs can use Any tier, Tier 1 / Prime, Tier 2, or Tier 3;
+an exact tier overrides the Any tier fallback. Gift variants combine a minimum
+batch count and tier: the highest matching count wins, then an exact tier breaks
+a tie. A gift batch awards one duration to its giver, never one per recipient.
+Channel point variants select different existing rewards. Duplicate conditions
+are rejected. Up to 20 variants are supported per trigger (four tier choices for
+subs/resubs). Existing saved single rules retain their behavior. Click **Save
+changes** to apply variants to the background receiver and OBS.
+
 Each viewer has one dancer. Repeat events extend their remaining stay to at most
-five minutes. The floor defaults to 20 dancers (configurable 1–50). Up to 100
+ten minutes. The floor defaults to 20 dancers (configurable 1–50). Up to 100
 viewers can wait in FIFO order for at most two minutes. Queued repeat events add
 time without changing their position or wait deadline; admission grants their
 full pending dance time. New admissions are dropped when the queue is full.

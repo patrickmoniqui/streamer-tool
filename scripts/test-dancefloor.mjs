@@ -18,7 +18,7 @@ assert.equal(await openCredential(encrypted, 'owner', 'test-only-background-encr
 await assert.rejects(openCredential(encrypted, 'other-owner', 'test-only-background-encryption-secret-12345'));
 await assert.rejects(openCredential(encrypted, 'owner', 'a-different-encryption-secret-at-least-32-chars'));
 await assert.rejects(sealCredential('private-test-token', 'owner'));
-const { initialFloor, applyDanceEvent, advanceFloor, qualifyingTrigger } = await load('worker/src/dancefloor/state.ts');
+const { initialFloor, applyDanceEvent, advanceFloor, qualifyingTrigger, matchDanceTrigger } = await load('worker/src/dancefloor/state.ts');
 const { DEFAULT_DANCEFLOOR_CONFIG: defaults, validateDancefloorConfig } = await load('src/lib/dancefloor.ts');
 const config = structuredClone(defaults);
 for (const rule of Object.values(config.triggers)) rule.enabled = true;
@@ -46,6 +46,40 @@ assert.equal(qualifyingTrigger(config, 'channel.subscription.gift', { total: 50 
 assert.equal(qualifyingTrigger(config, 'channel.channel_points_custom_reward_redemption.add', { reward: { id: 'other' } }), null);
 assert.equal(qualifyingTrigger(config, 'channel.channel_points_custom_reward_redemption.add', { reward: { id: 'reward-1' } }), 'reward');
 assert.equal(qualifyingTrigger(defaults, 'channel.cheer', { bits: 1000 }), null);
+// Variant order must not affect the winning condition or stack durations.
+const variantsConfig = structuredClone(config);
+variantsConfig.triggers.bits.variants = [{ minimumBits: 1000, durationSeconds: 600 }, { minimumBits: 100, durationSeconds: 120 }];
+variantsConfig.triggers.reward.variants = [{ rewardId: 'reward-1', durationSeconds: 120 }, { rewardId: 'reward-2', durationSeconds: 600 }];
+for (const kind of ['sub', 'resub']) variantsConfig.triggers[kind].variants = [
+  { tier: 'any', durationSeconds: 60 }, { tier: '1000', durationSeconds: 120 }, { tier: '2000', durationSeconds: 300 }, { tier: '3000', durationSeconds: 600 },
+];
+variantsConfig.triggers.gift.variants = [{ tier: 'any', minimumGifts: 1, durationSeconds: 120 }, { tier: 'any', minimumGifts: 10, durationSeconds: 600 }, { tier: '2000', minimumGifts: 1, durationSeconds: 300 }];
+const matched = (type, data) => matchDanceTrigger(variantsConfig, type, data)?.durationSeconds ?? null;
+for (const [bits, expected] of [[99, null], [100, 120], [999, 120], [1000, 600], [5000, 600]]) assert.equal(matched('channel.cheer', { bits }), expected);
+assert.equal(matched('channel.cheer', { bits: '1000' }), null);
+assert.equal(matched('toString', {}), null);
+assert.equal(matched('channel.channel_points_custom_reward_redemption.add', { reward: { id: 'reward-2' } }), 600);
+for (const type of ['channel.subscribe', 'channel.subscription.message']) {
+  for (const [tier, seconds] of [['1000', 120], ['2000', 300], ['3000', 600], ['unknown', 60]]) assert.equal(matched(type, { tier }), seconds);
+}
+assert.equal(matched('channel.subscribe', { tier: '3000', is_gift: true }), null);
+assert.equal(matched('channel.subscription.gift', { tier: '1000', total: 9 }), 120);
+assert.equal(matched('channel.subscription.gift', { tier: '2000', total: 1 }), 300);
+assert.equal(matched('channel.subscription.gift', { tier: '2000', total: 10, is_anonymous: true }), 600);
+const normalizedVariants = validateDancefloorConfig(variantsConfig);
+assert.equal(normalizedVariants.triggers.bits.durationSeconds, 600);
+assert.equal(normalizedVariants.minimumBits, 1000);
+assert.deepEqual(validateDancefloorConfig(normalizedVariants), normalizedVariants);
+for (const bad of [0, 601, 1.5]) {
+  const invalid = structuredClone(variantsConfig); invalid.triggers.bits.variants[0].durationSeconds = bad;
+  assert.throws(() => validateDancefloorConfig(invalid), /duration/);
+}
+for (const kind of ['bits', 'reward', 'sub', 'resub', 'gift']) {
+  const duplicate = structuredClone(variantsConfig); duplicate.triggers[kind].variants.push({ ...duplicate.triggers[kind].variants[0] });
+  assert.throws(() => validateDancefloorConfig(duplicate), /duplicate/);
+  const empty = structuredClone(variantsConfig); empty.triggers[kind].variants = [];
+  assert.throws(() => validateDancefloorConfig(empty), /variants/);
+}
 // During a distributed rollout, an older room may ignore the new /connect
 // command. The owner endpoint must retry rather than claim that it connected.
 const { handleDancefloor } = await load('worker/src/dancefloor/api.ts');
@@ -68,8 +102,8 @@ const s = initialFloor(); s.config.maxDancers = 1;
 const first = event('alice');
 applyDanceEvent(s, first, start); applyDanceEvent(s, first, start);
 assert.equal(s.dancers[0].expiresAt, start + 60000, 'Redelivery adds no time');
-applyDanceEvent(s, event('alice', 300), start);
-assert.equal(s.dancers[0].expiresAt, start + 300000, 'Five minute cap');
+applyDanceEvent(s, event('alice', 600), start);
+assert.equal(s.dancers[0].expiresAt, start + 600000, 'Ten minute cap');
 applyDanceEvent(s, event('bob'), start);
 const deadline = s.queue[0].deadline;
 applyDanceEvent(s, event('bob'), start + 1000);
@@ -91,6 +125,13 @@ const overflow = initialFloor(); overflow.config.maxDancers = 1;
 for (let i = 0; i < 102; i++) applyDanceEvent(overflow, event(`viewer-${i}`), start);
 assert.equal(overflow.queue.length, 100); assert.equal(overflow.droppedCount, 1);
 const stale = initialFloor(); applyDanceEvent(stale, event('late'), start + 61000); assert.equal(stale.dancers.length, 0);
+const pending = initialFloor(); pending.config.maxDancers = 1;
+applyDanceEvent(pending, event('occupant', 30), start);
+applyDanceEvent(pending, event('queued', 600), start);
+applyDanceEvent(pending, event('queued', 600), start);
+assert.equal(pending.queue[0].durationSeconds, 600);
+advanceFloor(pending, start + 30000);
+assert.equal(pending.dancers[0].expiresAt, start + 630000, 'Queue admission grants a full ten minutes');
 const html = await fs.readFile('404.html', 'utf8');
 for (const prefix of ['', '/repo']) for (const tool of ['globe', 'dancefloor']) {
   let redirected;
@@ -103,6 +144,17 @@ const componentModule = { exports: {} };
 vm.runInNewContext(componentBundle.outputFiles[0].text, { module: componentModule, exports: componentModule.exports, require, Date, setTimeout, clearTimeout });
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
+const variantsBundle = await build({ entryPoints: ['src/components/DancefloorTriggerVariants.tsx'], bundle: true, write: false, format: 'cjs', platform: 'node', external: ['react', 'react/jsx-runtime'] });
+const variantsModule = { exports: {} };
+vm.runInNewContext(variantsBundle.outputFiles[0].text, { module: variantsModule, exports: variantsModule.exports, require });
+const renderVariants = trigger => renderToStaticMarkup(React.createElement(variantsModule.exports.DancefloorTriggerVariants, { config: variantsConfig, trigger, rewards: [], onChange() {} }));
+const bitsMarkup = renderVariants('bits');
+assert.equal((bitsMarkup.match(/class="dance-variant"/g) ?? []).length, 2);
+assert.ok(bitsMarkup.includes('max="600"'));
+assert.ok(bitsMarkup.includes('value="600"') && bitsMarkup.includes('value="120"'));
+assert.ok(renderVariants('gift').includes('At least gifts'));
+assert.ok(renderVariants('sub').includes('Tier 1 / Prime'));
+assert.ok(renderVariants('sub').includes('disabled="">+ Add variant'), 'All four tier variants exhaust subscription choices');
 const crowd = Array.from({ length: 50 }, (_, i) => ({ id: `render-${i}`, name: i === 0 ? '<script>bad</script>' : `Viewer ${i}`, avatarUrl: i === 1 ? 'https://static-cdn.jtvnw.net/test.png' : '', enteredAt: start, expiresAt: start + 60000 }));
 const rendered = renderToStaticMarkup(React.createElement(componentModule.exports.Dancefloor, { dancers: crowd, config }));
 assert.equal((rendered.match(/class="dance-person /g) ?? []).length, 50);
@@ -146,7 +198,7 @@ const options = {
       return WorkerResponse.json({ data: [{ ...subscription, status: 'enabled' }] }, { status: 202 });
     }
     if (url.pathname === '/oauth2/validate') return WorkerResponse.json(identity);
-    if (url.pathname === '/helix/channel_points/custom_rewards') return WorkerResponse.json({ data: [{ id: 'reward-1', title: 'Dance!', is_enabled: true }] });
+    if (url.pathname === '/helix/channel_points/custom_rewards') return WorkerResponse.json({ data: [{ id: 'reward-1', title: 'Dance!', is_enabled: true }, { id: 'reward-2', title: 'Long dance!', is_enabled: true }] });
     if (url.pathname === '/helix/chat/color') {
       const id = url.searchParams.get('user_id');
       colorRequests.set(id, (colorRequests.get(id) ?? 0) + 1);
@@ -303,6 +355,9 @@ try {
   assert.ok((await (await publicSnapshot()).json()).dancers.some(d => d.id === '123'));
   await owner('/me/clear', 'POST', {});
   assert.equal((await (await publicSnapshot()).json()).dancers.length, 0);
+  const variantSave = await owner('/me/profile', 'PUT', variantsConfig);
+  assert.equal(variantSave.status, 200, await variantSave.text());
+  assert.deepEqual((await (await publicSnapshot()).json()).config, normalizedVariants);
   // From here on, no settings page or browser relay exists: only the backend
   // socket and public OBS polling remain active.
   const waitFor = async check => {
@@ -314,11 +369,14 @@ try {
   assert.equal(connected.status, 200, await connected.text());
   await waitFor(async () => (await (await publicSnapshot()).json()).connection?.state === 'listening');
   assert.equal(subscriptions.length, 5);
-  const backgroundEvent = notification('channel.channel_points_custom_reward_redemption.add', { user_id: 'background-viewer', user_name: 'BackgroundViewer', reward: { id: 'reward-1' } }, { id: 'backend/opaque+id==' });
+  assert.equal(subscriptions[0].condition.reward_id, undefined, 'Multiple rewards share a channel-wide subscription');
+  const backgroundEvent = notification('channel.channel_points_custom_reward_redemption.add', { user_id: 'background-viewer', user_name: 'BackgroundViewer', reward: { id: 'reward-2' } }, { id: 'backend/opaque+id==' });
   assert.equal((await owner('/me/events', 'POST', backgroundEvent)).status, 409, 'Old browser tabs cannot double-relay events while the backend owns the connection');
   serverSockets.at(-1).send(JSON.stringify(backgroundEvent));
   await waitFor(async () => (await (await publicSnapshot()).json()).dancers.some(d => d.id === 'background-viewer'));
   const backgroundFloor = await (await publicSnapshot()).json();
+  const longDancer = backgroundFloor.dancers.find(d => d.id === 'background-viewer');
+  assert.equal(longDancer.expiresAt - longDancer.enteredAt > 595000, true, 'Selected reward variant grants ten minutes');
   assert.ok(!JSON.stringify(backgroundFloor).includes('browser-token'));
   assert.match(backgroundFloor.connection.message, /background/);
   assert.match(backgroundFloor.connection.lastEvent, /BackgroundViewer/);
@@ -331,9 +389,12 @@ try {
   await waitFor(async () => (await (await publicSnapshot()).json()).connection?.state === 'listening');
   assert.equal(serverSockets.length, 2);
   assert.equal(subscriptions.length, 10);
-  const resumedEvent = notification('channel.cheer', { user_id: 'after-restart', user_name: 'AfterRestart', bits: 100 });
+  const resumedEvent = notification('channel.cheer', { user_id: 'after-restart', user_name: 'AfterRestart', bits: 1000 });
   serverSockets.at(-1).send(JSON.stringify(resumedEvent));
   await waitFor(async () => (await (await publicSnapshot()).json()).dancers.some(d => d.id === 'after-restart'));
+  const resumedFloor = await (await publicSnapshot()).json();
+  const resumedDancer = resumedFloor.dancers.find(d => d.id === 'after-restart');
+  assert.ok(resumedDancer.expiresAt - resumedDancer.enteredAt > 595000, 'Bits variants persist after restart');
   serverSockets.at(-1).send(JSON.stringify({ metadata: { message_type: 'revocation' }, payload: { subscription: { status: 'authorization_revoked' } } }));
   await waitFor(async () => (await (await publicSnapshot()).json()).connection?.state === 'auth-required');
   const socketCount = serverSockets.length;

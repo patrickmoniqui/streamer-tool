@@ -1,4 +1,4 @@
-import { DEFAULT_DANCEFLOOR_CONFIG, type DancefloorConfig, type DancefloorDancer, type DancefloorSnapshot, type DanceTrigger } from '../../../src/lib/dancefloor';
+import { DEFAULT_DANCEFLOOR_CONFIG, MAX_DANCE_SECONDS, dancefloorVariants, type DancefloorConfig, type DancefloorDancer, type DancefloorSnapshot, type DanceTrigger } from '../../../src/lib/dancefloor';
 export interface DanceEvent { id: string; viewerId: string; name: string; avatarUrl: string; chatColor?: string; durationSeconds: number; occurredAt: number }
 interface Waiting { viewerId: string; name: string; avatarUrl: string; chatColor?: string; durationSeconds: number; deadline: number }
 export interface FloorState {
@@ -35,7 +35,7 @@ export function applyDanceEvent(s: FloorState, e: DanceEvent, now: number): void
   if (s.seen[e.id]) return;
   s.seen[e.id] = now + 24 * 60 * 60 * 1000;
   // Delayed notifications must not resurrect expired dancers.
-  const duration = Math.min(300, e.durationSeconds);
+  const duration = Math.min(MAX_DANCE_SECONDS, e.durationSeconds);
   const remaining = duration * 1000 - Math.max(0, now - e.occurredAt);
   if (remaining <= 0) return;
   const dancer = s.dancers.find(d => d.id === e.viewerId);
@@ -44,8 +44,8 @@ export function applyDanceEvent(s: FloorState, e: DanceEvent, now: number): void
     if (dancer) dancer.chatColor = e.chatColor;
     if (queued) queued.chatColor = e.chatColor;
   }
-  if (dancer) dancer.expiresAt = Math.min(now + 300000, dancer.expiresAt + remaining);
-  else if (queued) queued.durationSeconds = Math.min(300, queued.durationSeconds + remaining / 1000);
+  if (dancer) dancer.expiresAt = Math.min(now + MAX_DANCE_SECONDS * 1000, dancer.expiresAt + remaining);
+  else if (queued) queued.durationSeconds = Math.min(MAX_DANCE_SECONDS, queued.durationSeconds + remaining / 1000);
   else if (s.dancers.length < s.config.maxDancers) s.dancers.push({ id: e.viewerId, name: e.name, avatarUrl: e.avatarUrl, chatColor: e.chatColor, enteredAt: now, expiresAt: now + remaining });
   else if (s.queue.length < 100) s.queue.push({ viewerId: e.viewerId, name: e.name, avatarUrl: e.avatarUrl, chatColor: e.chatColor, durationSeconds: duration, deadline: now + 120000 });
   else s.droppedCount++;
@@ -55,12 +55,25 @@ export function floorSnapshot(s: FloorState, now: number): DancefloorSnapshot {
   advanceFloor(s, now);
   return { config: s.config, dancers: s.dancers, queueCount: s.queue.length, droppedCount: s.droppedCount, revision: s.revision, serverTime: now };
 }
+export function matchDanceTrigger(config: DancefloorConfig, type: string, event: Record<string, any>): { trigger: DanceTrigger; durationSeconds: number } | null {
+  const types: Record<string, DanceTrigger> = {
+    'channel.channel_points_custom_reward_redemption.add': 'reward', 'channel.cheer': 'bits',
+    'channel.subscribe': 'sub', 'channel.subscription.message': 'resub', 'channel.subscription.gift': 'gift',
+  };
+  const trigger = types[type];
+  if (!trigger || !config.triggers[trigger]?.enabled || (trigger === 'sub' && event.is_gift)) return null;
+  let best: { durationSeconds: number; threshold: number; specific: number } | undefined;
+  for (const variant of dancefloorVariants(config, trigger)) {
+    if (trigger === 'reward' && variant.rewardId !== event.reward?.id) continue;
+    if (trigger === 'bits' && (!Number.isFinite(event.bits) || event.bits < variant.minimumBits!)) continue;
+    if (['sub', 'resub', 'gift'].includes(trigger) && variant.tier && variant.tier !== 'any' && variant.tier !== event.tier) continue;
+    if (trigger === 'gift' && (!Number.isInteger(event.total ?? 1) || (event.total ?? 1) < (variant.minimumGifts ?? 1))) continue;
+    const threshold = trigger === 'bits' ? variant.minimumBits! : trigger === 'gift' ? variant.minimumGifts ?? 1 : 0;
+    const specific = variant.tier && variant.tier !== 'any' ? 1 : 0;
+    if (!best || threshold > best.threshold || (threshold === best.threshold && specific > best.specific)) best = { durationSeconds: variant.durationSeconds, threshold, specific };
+  }
+  return best ? { trigger, durationSeconds: best.durationSeconds } : null;
+}
 export function qualifyingTrigger(config: DancefloorConfig, type: string, event: Record<string, any>): DanceTrigger | null {
-  let trigger: DanceTrigger | null = null;
-  if (type === 'channel.channel_points_custom_reward_redemption.add' && event.reward?.id === config.rewardId) trigger = 'reward';
-  if (type === 'channel.cheer' && event.bits >= config.minimumBits) trigger = 'bits';
-  if (type === 'channel.subscribe' && !event.is_gift) trigger = 'sub';
-  if (type === 'channel.subscription.message') trigger = 'resub';
-  if (type === 'channel.subscription.gift') trigger = 'gift';
-  return trigger && config.triggers[trigger].enabled ? trigger : null;
+  return matchDanceTrigger(config, type, event)?.trigger ?? null;
 }

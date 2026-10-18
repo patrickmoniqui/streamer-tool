@@ -1,5 +1,5 @@
-import { DEFAULT_DANCEFLOOR_CONFIG, validateDancefloorConfig, type DancefloorConfig } from '../../../src/lib/dancefloor';
-import { qualifyingTrigger } from './state';
+import { DEFAULT_DANCEFLOOR_CONFIG, validateDancefloorConfig, dancefloorVariants, type DancefloorConfig } from '../../../src/lib/dancefloor';
+import { matchDanceTrigger } from './state';
 export interface DancefloorEnv {
   ANALYTICS_DB?: D1Database;
   DANCEFLOOR_ROOMS?: DurableObjectNamespace;
@@ -76,15 +76,15 @@ export async function resolveDanceNotification(request: Request, env: Dancefloor
     if (typeof subscription.type !== 'string' || subscription.type !== metadata.subscription_type) fail('Twitch event type does not match its subscription.', 403);
     const occurredAt = Date.parse(metadata.message_timestamp);
     if (!Number.isFinite(occurredAt) || Math.abs(Date.now() - occurredAt) > 600000) fail('This event is too old.');
-    const trigger = qualifyingTrigger(config, subscription.type, event);
-    if (!trigger) return null;
+    const match = matchDanceTrigger(config, subscription.type, event);
+    if (!match) return null;
     const anonymous = event.is_anonymous === true || !event.user_id;
     if (!anonymous && (typeof event.user_id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(event.user_id))) fail('Invalid viewer.');
     const viewerId = anonymous ? `anonymous:${metadata.message_id}` : event.user_id;
     const name = anonymous ? 'Anonymous' : String(event.user_name || event.user_login || 'Viewer').slice(0, 100);
     return {
       id: metadata.message_id, viewerId, name, ...(anonymous ? { avatarUrl: '', chatColor: '' } : await appearance(request, env, viewerId)),
-      durationSeconds: config.triggers[trigger].durationSeconds, occurredAt,
+      durationSeconds: match.durationSeconds, occurredAt,
     };
 }
 async function route(request: Request, env: DancefloorEnv): Promise<Response> {
@@ -117,7 +117,7 @@ async function route(request: Request, env: DancefloorEnv): Promise<Response> {
     catch (error) { fail(error instanceof SyntaxError ? 'Dancefloor settings must be valid JSON.' : (error as Error).message); }
     if (next.triggers.reward.enabled) {
       const rewards = await helix(request, env, `channel_points/custom_rewards?broadcaster_id=${encodeURIComponent(p.user_id)}`);
-      if (!rewards.data.some(r => r.id === next.rewardId && r.is_enabled)) fail('Selected reward is unavailable or disabled.');
+      if (dancefloorVariants(next, 'reward').some(rule => !rewards.data.some(r => r.id === rule.rewardId && r.is_enabled))) fail('A selected reward is unavailable or disabled.');
     }
     await db(env).prepare('UPDATE dancefloor_profiles SET config = ?, updated_at = ? WHERE user_id = ?').bind(JSON.stringify(next), Date.now(), p.user_id).run();
     await room(env, p.user_id, '/config', next);
