@@ -7,6 +7,9 @@ import type { GeometryCollection, Topology } from 'topojson-specification';
 import {
   clearGlobeSession,
   fetchGlobeCheckIns,
+  watchGlobeProfile,
+  getGlobeProfileChannel,
+  applyGlobeProfileConfig,
   getGlobeRotationsPerSecond,
   parseGlobeConfig,
   submitGlobeCheckIn,
@@ -14,9 +17,11 @@ import {
   type GlobeConfig,
 } from '../lib/globe';
 import { connectTwitchCheckInChat } from '../lib/twitchChat';
+import { FOCUS_ROTATION_MS, FOCUS_HOLD_MS, FOCUS_RESUME_MS, getGlobeFocusCameraDistance } from '../lib/globeAnimation';
 
 const GLOBE_RADIUS = 1;
 const GLOBE_FILL_RADIUS = GLOBE_RADIUS * 0.999;
+const GLOBE_SURFACE_SCALE = 1.003;
 const GLOBE_OCCLUSION_RADIUS = GLOBE_FILL_RADIUS * 0.9995;
 const MAX_FILL_TRIANGLE_EDGE_DEGREES = 3;
 const MAX_FILL_SUBDIVISION_DEPTH = 6;
@@ -25,9 +30,6 @@ const MARKER_LABEL_RADIUS = 1.145;
 const MARKER_ENVELOPE_VIEWPORT_HEIGHT = 0.8;
 const DEFAULT_CAMERA_Z =
   (BASE_CAMERA_Z * MARKER_LABEL_RADIUS) / MARKER_ENVELOPE_VIEWPORT_HEIGHT;
-const FOCUS_ROTATION_MS = 3_200;
-const FOCUS_HOLD_MS = 900;
-const FOCUS_RESUME_MS = 2_000;
 // Tilt the globe toward the camera so the view is centred around 28°N,
 // which shows more of the northern hemisphere.
 const GLOBE_TILT_X = THREE.MathUtils.degToRad(28);
@@ -239,6 +241,27 @@ function findCountryKeyForLocation(
   return null;
 }
 
+function getHighlightedCountryKeys(checkIns: GlobeCheckIn[]): Set<string> {
+  const keys = new Set<string>();
+
+  for (const checkIn of checkIns) {
+    let key = findCountryKeyForLocation(checkIn.latitude, checkIn.longitude);
+
+    // Small islands and coastal coordinates may fall outside the simplified map.
+    if (!key && checkIn.country) {
+      const name = checkIn.country.trim().toLowerCase();
+      const country = COUNTRY_BORDERS.features?.find(
+        (candidate) => candidate.properties?.name?.toLowerCase() === name,
+      );
+      if (country) key = getFeatureKey(country);
+    }
+
+    if (key) keys.add(key);
+  }
+
+  return keys;
+}
+
 function createBorderLineFromRing(
   ring: GeoJsonPosition[],
   material: THREE.ShaderMaterial,
@@ -253,7 +276,7 @@ function createBorderLineFromRing(
       continue;
     }
 
-    points.push(latLonToVector(latitude, longitude, GLOBE_RADIUS * 1.012));
+    points.push(latLonToVector(latitude, longitude, GLOBE_FILL_RADIUS * GLOBE_SURFACE_SCALE));
   }
 
   if (points.length < 2) {
@@ -261,7 +284,9 @@ function createBorderLineFromRing(
   }
 
   const geometry = new THREE.BufferGeometry().setFromPoints(points);
-  return new THREE.Line(geometry, material);
+  const line = new THREE.Line(geometry, material);
+  line.renderOrder = 1;
+  return line;
 }
 
 function formatRgba(color: THREE.Color, alpha: number): string {
@@ -369,12 +394,14 @@ function createActiveCountryBorderMaterial(
 
 function createLandmassFillMaterial(
   fillColor: THREE.ColorRepresentation,
+  opacity = 0.20,
 ): THREE.ShaderMaterial {
   const color = new THREE.Color(fillColor);
 
   return new THREE.ShaderMaterial({
     uniforms: {
       fillColor: { value: color },
+      opacity: { value: opacity },
     },
     transparent: true,
     depthTest: true,
@@ -393,6 +420,7 @@ function createLandmassFillMaterial(
     `,
     fragmentShader: `
       uniform vec3 fillColor;
+      uniform float opacity;
       varying float vFacing;
 
       void main() {
@@ -400,10 +428,8 @@ function createLandmassFillMaterial(
           discard;
         }
 
-        float visibility = smoothstep(0.06, 0.34, vFacing);
-        float alpha = visibility * 0.16;
-        vec3 shadedColor = mix(fillColor * 0.34, fillColor * 0.78, visibility);
-        gl_FragColor = vec4(shadedColor, alpha);
+        gl_FragColor = vec4(fillColor, opacity);
+        #include <colorspace_fragment>
       }
     `,
   });
@@ -681,6 +707,38 @@ function addLandmassBorders(
   }
 }
 
+function addActiveCountryFills(
+  fillGroup: THREE.Group,
+  highlightedCountryKeys: Set<string>,
+  fillColor: THREE.ColorRepresentation,
+): void {
+  if (!highlightedCountryKeys.size) return;
+
+  const material = createLandmassFillMaterial(fillColor, 0.3);
+  material.side = THREE.DoubleSide;
+  let addedFill = false;
+
+  for (const country of COUNTRY_BORDERS.features ?? []) {
+    if (!highlightedCountryKeys.has(getFeatureKey(country))) continue;
+    const geometry = country.geometry;
+    if (!geometry?.coordinates) continue;
+    const polygons = geometry.type === 'Polygon'
+      ? [geometry.coordinates as GeoJsonPolygon]
+      : geometry.type === 'MultiPolygon' ? geometry.coordinates as GeoJsonMultiPolygon : [];
+
+    for (const polygon of polygons) {
+      const mesh = createLandmassFillMeshFromPolygon(polygon, material);
+      if (!mesh) continue;
+      // Lift the fill above the depth globe while leaving markers and borders visible.
+      mesh.scale.setScalar(GLOBE_SURFACE_SCALE);
+      fillGroup.add(mesh);
+      addedFill = true;
+    }
+  }
+
+  if (!addedFill) material.dispose();
+}
+
 function addActiveCountryBorders(
   activeCountryBorderGroup: THREE.Group,
   highlightedCountryKeys: Set<string>,
@@ -720,12 +778,12 @@ function addActiveCountryBorders(
       const innerLine = createBorderLineFromRing(outerRing, innerMaterial);
 
       if (outerLine) {
-        outerLine.scale.setScalar(1.006);
+        outerLine.renderOrder = 2;
         activeCountryBorderGroup.add(outerLine);
       }
 
       if (innerLine) {
-        innerLine.scale.setScalar(1.012);
+        innerLine.renderOrder = 2;
         activeCountryBorderGroup.add(innerLine);
       }
     }
@@ -764,7 +822,7 @@ export function GlobeScene({
   config: GlobeConfig;
   cameraDistance?: number;
   className?: string;
-  focusCheckIn?: { checkIn: GlobeCheckIn; requestId: number } | null;
+  focusCheckIn?: { checkIn: GlobeCheckIn; requestId: number; zoom?: boolean } | null;
   globeTiltX?: number;
   globeTiltZ?: number;
   onFocusMarkerPlace?: (checkIn: GlobeCheckIn) => void;
@@ -785,6 +843,7 @@ export function GlobeScene({
   const focusAnimationRef = useRef<{
     checkIn: GlobeCheckIn;
     markerPlaced: boolean;
+    zoom: boolean;
     resumeQuaternion: THREE.Quaternion;
     startedAt: number;
     startQuaternion: THREE.Quaternion;
@@ -795,13 +854,15 @@ export function GlobeScene({
   const globeTiltZRef = useRef(globeTiltZ);
   const rotationSpeedRef = useRef(config.rotationSpeed);
   const showLabelsRef = useRef(config.showLabels);
+  const zoomAnimationRef = useRef(config.zoomAnimation);
   const onFocusMarkerPlaceRef = useRef(onFocusMarkerPlace);
   const onFocusCompleteRef = useRef(onFocusComplete);
 
   useEffect(() => {
     rotationSpeedRef.current = config.rotationSpeed;
     showLabelsRef.current = config.showLabels;
-  }, [config.rotationSpeed, config.showLabels]);
+    zoomAnimationRef.current = config.zoomAnimation;
+  }, [config.rotationSpeed, config.showLabels, config.zoomAnimation]);
 
   useEffect(() => {
     globeTiltXRef.current = globeTiltX;
@@ -919,6 +980,9 @@ export function GlobeScene({
       if (focusAnimation) {
         const elapsed = performance.now() - focusAnimation.startedAt;
         const totalDuration = FOCUS_ROTATION_MS + FOCUS_HOLD_MS + FOCUS_RESUME_MS;
+        camera.position.z = getGlobeFocusCameraDistance(
+          cameraDistance, elapsed, focusAnimation.zoom && zoomAnimationRef.current,
+        );
 
         if (elapsed <= FOCUS_ROTATION_MS) {
           const progress = easeInOutCubic(elapsed / FOCUS_ROTATION_MS);
@@ -927,10 +991,8 @@ export function GlobeScene({
             focusAnimation.targetQuaternion,
             progress,
           );
-          camera.position.z = cameraDistance;
         } else if (elapsed <= FOCUS_ROTATION_MS + FOCUS_HOLD_MS) {
           globeGroup.quaternion.copy(focusAnimation.targetQuaternion);
-          camera.position.z = cameraDistance;
 
           if (!focusAnimation.markerPlaced) {
             focusAnimation.markerPlaced = true;
@@ -945,7 +1007,6 @@ export function GlobeScene({
             focusAnimation.resumeQuaternion,
             progress,
           );
-          camera.position.z = cameraDistance;
         } else {
           if (!focusAnimation.markerPlaced) {
             focusAnimation.markerPlaced = true;
@@ -958,6 +1019,7 @@ export function GlobeScene({
           onFocusCompleteRef.current?.(focusAnimation.checkIn);
         }
       } else {
+        camera.position.z = cameraDistance;
         const rotationsPerSecond = getGlobeRotationsPerSecond(
           rotationSpeedRef.current,
         );
@@ -1097,7 +1159,12 @@ export function GlobeScene({
     fillGroup.clear();
     disposeGroup(activeCountryBorderGroup);
     activeCountryBorderGroup.clear();
-  }, [checkIns, config.globeColor]);
+    const highlightedCountries = getHighlightedCountryKeys(
+      focusCheckIn ? [...checkIns, focusCheckIn.checkIn] : checkIns,
+    );
+    addActiveCountryFills(fillGroup, highlightedCountries, config.globeColor);
+    addActiveCountryBorders(activeCountryBorderGroup, highlightedCountries, themeColors);
+  }, [checkIns, config.globeColor, focusCheckIn]);
 
   useEffect(() => {
     const globeGroup = globeGroupRef.current;
@@ -1105,6 +1172,7 @@ export function GlobeScene({
 
     if (!focusCheckIn) {
       focusAnimationRef.current = null;
+      if (camera) camera.position.z = cameraDistance;
       return;
     }
 
@@ -1143,6 +1211,7 @@ export function GlobeScene({
     focusAnimationRef.current = {
       checkIn: focusCheckIn.checkIn,
       markerPlaced: false,
+      zoom: focusCheckIn.zoom !== false,
       resumeQuaternion,
       startedAt: performance.now(),
       startQuaternion: globeGroup.quaternion.clone(),
@@ -1279,21 +1348,31 @@ function getCheckInFocusKey(checkIn: GlobeCheckIn): string {
 }
 
 export function GlobeOverlayPage() {
-  const config = useMemo(() => parseGlobeConfig(window.location.search), []);
+  const profileChannel = useMemo(() => getGlobeProfileChannel(window.location.pathname, window.location.hash), []);
+  const [config, setConfig] = useState(() => parseGlobeConfig(window.location.search, profileChannel));
   const isLocalRuntime =
     import.meta.env.DEV || LOCAL_HOSTNAMES.has(window.location.hostname);
   const [checkIns, setCheckIns] = useState<GlobeCheckIn[]>([]);
   const [focusCheckIn, setFocusCheckIn] = useState<{
     checkIn: GlobeCheckIn;
     requestId: number;
+    zoom?: boolean;
   } | null>(null);
   const [status, setStatus] = useState('Starting globe');
   const checkInsRef = useRef<GlobeCheckIn[]>([]);
   const focusCheckInRef = useRef<typeof focusCheckIn>(null);
-  const focusQueueRef = useRef<GlobeCheckIn[]>([]);
+  const focusQueueRef = useRef<{ checkIn: GlobeCheckIn; zoom: boolean }[]>([]);
   const queuedFocusKeysRef = useRef(new Set<string>());
   const pendingLocationsRef = useRef(new Set<string>());
   const focusRequestIdRef = useRef(0);
+
+  useEffect(() => {
+    if (!profileChannel) return;
+    return watchGlobeProfile(profileChannel, (saved) => {
+      const next = applyGlobeProfileConfig(saved, window.location.search);
+      setConfig((current) => JSON.stringify(current) === JSON.stringify(next) ? current : next);
+    });
+  }, [profileChannel]);
 
   useEffect(() => {
     checkInsRef.current = checkIns;
@@ -1303,16 +1382,17 @@ export function GlobeOverlayPage() {
     focusCheckInRef.current = focusCheckIn;
   }, [focusCheckIn]);
 
-  function startFocusCheckIn(checkIn: GlobeCheckIn) {
+  function startFocusCheckIn(checkIn: GlobeCheckIn, zoom = true) {
     focusRequestIdRef.current += 1;
     setFocusCheckIn({
       checkIn,
       requestId: focusRequestIdRef.current,
+      zoom,
     });
   }
 
-  function focusExistingCheckIn(checkIn: GlobeCheckIn) {
-    if (!config.animateCheckIns) {
+  function focusExistingCheckIn(checkIn: GlobeCheckIn, zoom = true) {
+    if (!config.animateCheckIns && !(zoom && config.zoomAnimation)) {
       setCheckIns((current) => upsertCheckIn(current, checkIn));
       return;
     }
@@ -1330,11 +1410,11 @@ export function GlobeOverlayPage() {
 
     if (currentFocus) {
       queuedFocusKeysRef.current.add(focusKey);
-      focusQueueRef.current.push(checkIn);
+      focusQueueRef.current.push({ checkIn, zoom });
       return;
     }
 
-    startFocusCheckIn(checkIn);
+    startFocusCheckIn(checkIn, zoom);
   }
 
   function clearFocusQueue() {
@@ -1347,20 +1427,20 @@ export function GlobeOverlayPage() {
     queuedFocusKeysRef.current.delete(completedFocusKey);
 
     while (focusQueueRef.current.length > 0) {
-      const nextCheckIn = focusQueueRef.current.shift();
+      const next = focusQueueRef.current.shift();
 
-      if (!nextCheckIn) {
+      if (!next) {
         continue;
       }
 
-      const nextFocusKey = getCheckInFocusKey(nextCheckIn);
+      const nextFocusKey = getCheckInFocusKey(next.checkIn);
       queuedFocusKeysRef.current.delete(nextFocusKey);
 
       if (completedFocusKey === nextFocusKey) {
         continue;
       }
 
-      startFocusCheckIn(nextCheckIn);
+      startFocusCheckIn(next.checkIn, next.zoom);
       return;
     }
 
@@ -1373,11 +1453,11 @@ export function GlobeOverlayPage() {
   }
 
   useEffect(() => {
-    if (!config.animateCheckIns) {
+    if (!config.animateCheckIns && !config.zoomAnimation) {
       clearFocusQueue();
       setFocusCheckIn(null);
     }
-  }, [config.animateCheckIns]);
+  }, [config.animateCheckIns, config.zoomAnimation]);
 
   function resetGlobeSession() {
     clearFocusQueue();
@@ -1432,7 +1512,7 @@ export function GlobeOverlayPage() {
           return !current || current.updatedAt < checkIn.updatedAt;
         });
 
-        if (changedCheckIns.length > 0 && config.animateCheckIns) {
+        if (changedCheckIns.length > 0 && (config.animateCheckIns || config.zoomAnimation)) {
           const changedViewerKeys = new Set(
             changedCheckIns.map((checkIn) => checkIn.viewerName.toLowerCase()),
           );
@@ -1473,7 +1553,7 @@ export function GlobeOverlayPage() {
         window.clearInterval(intervalId);
       }
     };
-  }, [config.animateCheckIns, config.sessionId, isLocalRuntime]);
+  }, [config.animateCheckIns, config.zoomAnimation, config.sessionId, isLocalRuntime]);
 
   useEffect(() => {
     return connectTwitchCheckInChat({
@@ -1490,7 +1570,7 @@ export function GlobeOverlayPage() {
           );
 
           if (existingCheckIn) {
-            focusExistingCheckIn(existingCheckIn);
+            focusExistingCheckIn(existingCheckIn, false);
           }
 
           return;
@@ -1522,7 +1602,7 @@ export function GlobeOverlayPage() {
           });
       },
     });
-  }, [config.animateCheckIns, config.channel, config.sessionId]);
+  }, [config.animateCheckIns, config.zoomAnimation, config.channel, config.sessionId]);
 
   return (
     <main className={config.transparent ? 'globe-overlay is-transparent' : 'globe-overlay'}>
