@@ -28,8 +28,11 @@ const DEFAULT_CAMERA_Z =
 const FOCUS_ROTATION_MS = 3_200;
 const FOCUS_HOLD_MS = 900;
 const FOCUS_RESUME_MS = 2_000;
-const GLOBE_TILT_X = 0;
-const INITIAL_GLOBE_YAW = -0.55;
+// Tilt the globe toward the camera so the view is centred around 28°N,
+// which shows more of the northern hemisphere.
+const GLOBE_TILT_X = THREE.MathUtils.degToRad(28);
+// Start with roughly 40°W facing the camera (Americas, Atlantic and Europe).
+const INITIAL_GLOBE_YAW = THREE.MathUtils.degToRad(40);
 const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
 const LOCAL_CHECK_IN_REFRESH_MS = 1_000;
 let hiddenCountryBorderOpacity = 0.1;
@@ -134,12 +137,24 @@ function createGlobeOrientation(
   tiltX = GLOBE_TILT_X,
   tiltZ = 0,
 ): THREE.Quaternion {
-  return new THREE.Quaternion()
-    .setFromEuler(new THREE.Euler(tiltX, yaw, tiltZ, 'YXZ'));
+  // Spin around the globe's own polar axis first, then apply the tilt, so the
+  // tilt stays fixed relative to the camera while the globe rotates.
+  return createGlobeTilt(tiltX, tiltZ).multiply(
+    new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw),
+  );
 }
 
-function getYawFromGlobeOrientation(quaternion: THREE.Quaternion): number {
-  return new THREE.Euler().setFromQuaternion(quaternion, 'YXZ').y;
+function createGlobeTilt(tiltX: number, tiltZ: number): THREE.Quaternion {
+  return new THREE.Quaternion().setFromEuler(new THREE.Euler(tiltX, 0, tiltZ, 'ZXY'));
+}
+
+function getYawFromGlobeOrientation(
+  quaternion: THREE.Quaternion,
+  tiltX = GLOBE_TILT_X,
+  tiltZ = 0,
+): number {
+  const spin = createGlobeTilt(tiltX, tiltZ).invert().multiply(quaternion);
+  return new THREE.Euler().setFromQuaternion(spin, 'YXZ').y;
 }
 
 function formatVector(vector: THREE.Vector3): string {
@@ -948,7 +963,11 @@ export function GlobeScene({
         );
         globeGroup.quaternion.copy(
           createGlobeOrientation(
-            getYawFromGlobeOrientation(globeGroup.quaternion) +
+            getYawFromGlobeOrientation(
+              globeGroup.quaternion,
+              globeTiltXRef.current,
+              globeTiltZRef.current,
+            ) +
               rotationsPerSecond * Math.PI * 2 * deltaSeconds,
             globeTiltXRef.current,
             globeTiltZRef.current,
@@ -1101,7 +1120,11 @@ export function GlobeScene({
 
     placedFocusKeyRef.current = focusKey;
     const totalFocusDuration = FOCUS_ROTATION_MS + FOCUS_HOLD_MS + FOCUS_RESUME_MS;
-    const startYaw = getYawFromGlobeOrientation(globeGroup.quaternion);
+    const startYaw = getYawFromGlobeOrientation(
+      globeGroup.quaternion,
+      globeTiltXRef.current,
+      globeTiltZRef.current,
+    );
     const rotationsPerSecond = getGlobeRotationsPerSecond(
       rotationSpeedRef.current,
     );

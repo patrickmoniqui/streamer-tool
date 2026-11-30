@@ -118,7 +118,7 @@ export function GlobeSettingsPage() {
     'idle' | 'adding' | 'removing' | 'added' | 'removed' | 'empty' | 'failed'
   >('idle');
   const [localPreviewCheckIns, setLocalPreviewCheckIns] = useState<GlobeCheckIn[]>([]);
-  const [localGlobeRotationX, setLocalGlobeRotationX] = useState(0);
+  const [localGlobeRotationX, setLocalGlobeRotationX] = useState(28);
   const [localGlobeRotationZ, setLocalGlobeRotationZ] = useState(0);
   const [testFocusCheckIn, setTestFocusCheckIn] = useState<{
     checkIn: GlobeCheckIn;
