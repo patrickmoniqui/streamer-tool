@@ -650,9 +650,12 @@ async function fetchAnalyticsBreakdown(
   }));
 }
 
+const STALE_FALLBACK_SECONDS = 3600;
+const UPSTREAM_COOLDOWN_SECONDS = 20;
+
 function buildCacheTtl(pathname: string): number {
   if (pathname.includes('/score/')) {
-    return 3;
+    return 10;
   }
 
   return 30;
@@ -2123,35 +2126,85 @@ async function proxyRequest(request: Request, env: Env): Promise<Response> {
   const upstreamUrl = `${NHL_API_BASE}${pathname}${url.search}`;
   const cache = caches.default;
   const cacheKey = new Request(upstreamUrl, { method: 'GET' });
+  const staleKey = new Request(`${upstreamUrl}${url.search ? '&' : '?'}__stale=1`, { method: 'GET' });
+  const cooldownKey = new Request(`${upstreamUrl}${url.search ? '&' : '?'}__cooldown=1`, { method: 'GET' });
   const cached = await cache.match(cacheKey);
 
   if (cached) {
-    return new Response(cached.body, {
-      status: cached.status,
-      headers: mergeProxyHeaders(cached, pathname),
+    const headers = mergeProxyHeaders(cached, pathname);
+    headers.set('X-Proxy-Cache', 'HIT');
+    return new Response(cached.body, { status: cached.status, headers });
+  }
+
+  // The NHL API rate-limits shared Worker egress (Cloudflare error 1015).
+  // While cooling down, or when upstream fails, serve the last good copy.
+  const serveStale = async (): Promise<Response | null> => {
+    const stale = await cache.match(staleKey);
+    if (!stale) return null;
+    const headers = mergeProxyHeaders(stale, pathname);
+    headers.set('X-Upstream-Stale', '1');
+    headers.set('X-Proxy-Cache', 'STALE');
+    return new Response(stale.body, { status: 200, headers });
+  };
+
+  if (await cache.match(cooldownKey)) {
+    return (await serveStale()) ?? upstreamUnavailable(pathname);
+  }
+
+  let upstreamResponse: Response;
+  try {
+    upstreamResponse = await fetch(upstreamUrl, {
+      headers: {
+        Accept: 'application/json',
+      },
+      cf: {
+        cacheEverything: true,
+        cacheTtlByStatus: { '200-299': buildCacheTtl(pathname), '300-599': 0 },
+      },
+    });
+  } catch {
+    upstreamResponse = new Response(null, { status: 502 });
+  }
+
+  if (!upstreamResponse.ok) {
+    if (upstreamResponse.status === 429 || upstreamResponse.status >= 500) {
+      await cache.put(
+        cooldownKey,
+        new Response('1', { headers: { 'Cache-Control': `public, max-age=${UPSTREAM_COOLDOWN_SECONDS}` } }),
+      );
+    }
+    const stale = await serveStale();
+    if (stale) return stale;
+    return new Response(upstreamResponse.body, {
+      status: upstreamResponse.status,
+      headers: mergeProxyHeaders(upstreamResponse, pathname),
     });
   }
 
-  const upstreamResponse = await fetch(upstreamUrl, {
-    headers: {
-      Accept: 'application/json',
-    },
-    cf: {
-      cacheEverything: true,
-      cacheTtl: buildCacheTtl(pathname),
-    },
-  });
-
-  const proxiedResponse = new Response(upstreamResponse.body, {
+  const body = await upstreamResponse.arrayBuffer();
+  const proxiedResponse = new Response(body, {
     status: upstreamResponse.status,
     headers: mergeProxyHeaders(upstreamResponse, pathname),
   });
+  proxiedResponse.headers.set('X-Proxy-Cache', 'MISS');
+  const staleHeaders = mergeProxyHeaders(upstreamResponse, pathname);
+  staleHeaders.set('Cache-Control', `public, max-age=${STALE_FALLBACK_SECONDS}`);
 
-  if (upstreamResponse.ok) {
-    await cache.put(cacheKey, proxiedResponse.clone());
-  }
+  await Promise.all([
+    cache.put(cacheKey, proxiedResponse.clone()),
+    cache.put(staleKey, new Response(body, { status: 200, headers: staleHeaders })),
+  ]);
 
   return proxiedResponse;
+}
+
+function upstreamUnavailable(pathname: string): Response {
+  const headers = mergeProxyHeaders(new Response(), pathname);
+  headers.set('Retry-After', String(UPSTREAM_COOLDOWN_SECONDS));
+  return new Response(JSON.stringify({ error: 'NHL data temporarily unavailable' }), {
+    status: 503,
+    headers,
+  });
 }
 
 function parseGameScoreProfileConfig(value: unknown): GameScoreProfileConfig | null {
