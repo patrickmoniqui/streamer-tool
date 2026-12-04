@@ -37,6 +37,7 @@ const GLOBE_TILT_X = THREE.MathUtils.degToRad(28);
 const INITIAL_GLOBE_YAW = THREE.MathUtils.degToRad(40);
 const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
 const LOCAL_CHECK_IN_REFRESH_MS = 1_000;
+const CHAT_OFFLINE_GRACE_MS = 8_000;
 let hiddenCountryBorderOpacity = 0.1;
 
 interface GlobeMarkerVisual {
@@ -1359,6 +1360,8 @@ export function GlobeOverlayPage() {
     zoom?: boolean;
   } | null>(null);
   const [status, setStatus] = useState('Starting globe');
+  const [chatConnected, setChatConnected] = useState(false);
+  const [showChatOffline, setShowChatOffline] = useState(false);
   const checkInsRef = useRef<GlobeCheckIn[]>([]);
   const focusCheckInRef = useRef<typeof focusCheckIn>(null);
   const focusQueueRef = useRef<{ checkIn: GlobeCheckIn; zoom: boolean }[]>([]);
@@ -1555,10 +1558,23 @@ export function GlobeOverlayPage() {
     };
   }, [config.animateCheckIns, config.zoomAnimation, config.sessionId, isLocalRuntime]);
 
+  // Only flag chat as offline after a grace period, so startup and quick
+  // automatic reconnects don't flash the indicator on stream.
+  useEffect(() => {
+    if (chatConnected || !config.channel) {
+      setShowChatOffline(false);
+      return;
+    }
+
+    const timeoutId = window.setTimeout(() => setShowChatOffline(true), CHAT_OFFLINE_GRACE_MS);
+    return () => window.clearTimeout(timeoutId);
+  }, [chatConnected, config.channel]);
+
   useEffect(() => {
     return connectTwitchCheckInChat({
       channel: config.channel,
       onStatus: setStatus,
+      onConnectionChange: setChatConnected,
       onReset() {
         resetGlobeSession();
       },
@@ -1596,7 +1612,12 @@ export function GlobeOverlayPage() {
 
             focusExistingCheckIn(checkIn);
           })
-          .catch(() => undefined)
+          .catch((error: unknown) => {
+            console.warn(
+              `[globe] Check-in failed for ${command.viewerName} (${command.locationQuery}).`,
+              error,
+            );
+          })
           .finally(() => {
             pendingLocationsRef.current.delete(pendingKey);
           });
@@ -1618,6 +1639,12 @@ export function GlobeOverlayPage() {
         }}
       />
       <span className="sr-only">{status}</span>
+      {showChatOffline ? (
+        <div className="globe-chat-offline" title={status}>
+          <span className="globe-chat-offline-dot" aria-hidden="true" />
+          Chat reconnecting…
+        </div>
+      ) : null}
     </main>
   );
 }
