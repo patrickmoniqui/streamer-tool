@@ -1,9 +1,88 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { isLiveGame } from './gameSelection';
 import type { GoalFlashState } from '../components/GoalFlash';
-import type { NhlGame } from './types';
+import type { GoalEvent, NhlGame } from './types';
 
 export const GOAL_FLASH_DURATION_MS = 60_000;
+
+const SAMPLE_PREVIEW_SCORER: Omit<GoalEvent, 'teamAbbrev' | 'awayScore' | 'homeScore'> = {
+  playerId: 0,
+  name: { default: 'A. Sample' },
+  firstName: { default: 'Alex' },
+  lastName: { default: 'Sample' },
+  goalsToDate: 12,
+  strength: 'ev',
+  goalModifier: 'none',
+  timeInPeriod: '08:42',
+  periodDescriptor: { number: 2, periodType: 'REG' },
+  assists: [
+    { playerId: 1, name: { default: 'J. Helper' }, assistsToDate: 18 },
+    { playerId: 2, name: { default: 'M. Setup' }, assistsToDate: 7 },
+  ],
+};
+
+/**
+ * Find the goal entry (scorer + assists) that matches a goal flash.
+ *
+ * Live flashes carry the score the goal produced, so we match on that: it stays
+ * correct even if the feed reorders goals. The NHL feed usually names the scorer
+ * a few polls after the score changes, so callers re-run this on every poll.
+ * Preview flashes (settings/debug) fall back to the team's latest goal, then a
+ * sample scorer so the card can always be previewed.
+ */
+export function findGoalScorer(
+  goalFlash: GoalFlashState,
+  games: NhlGame[],
+): GoalEvent | undefined {
+  const game = games.find((candidate) => candidate.id === goalFlash.gameId);
+  const teamGoals = (game?.goals ?? []).filter(
+    (goal) => goal.teamAbbrev === goalFlash.team.abbrev,
+  );
+
+  if (goalFlash.awayScore !== undefined && goalFlash.homeScore !== undefined) {
+    return teamGoals.find(
+      (goal) =>
+        goal.awayScore === goalFlash.awayScore && goal.homeScore === goalFlash.homeScore,
+    );
+  }
+
+  if (!goalFlash.preview) {
+    return undefined;
+  }
+
+  const latestGoal = teamGoals[teamGoals.length - 1];
+
+  if (latestGoal) {
+    return latestGoal;
+  }
+
+  if (game?.sport === 'soccer') {
+    return undefined;
+  }
+
+  return {
+    ...SAMPLE_PREVIEW_SCORER,
+    teamAbbrev: goalFlash.team.abbrev,
+    awayScore: 0,
+    homeScore: 0,
+  };
+}
+
+/** Attach the scorer to a flash without changing its key (no animation/horn restart). */
+export function useGoalFlashWithScorer(
+  goalFlash: GoalFlashState | null,
+  games: NhlGame[],
+): GoalFlashState | null {
+  return useMemo(() => {
+    if (!goalFlash) {
+      return null;
+    }
+
+    const scorer = findGoalScorer(goalFlash, games);
+
+    return scorer ? { ...goalFlash, scorer } : goalFlash;
+  }, [goalFlash, games]);
+}
 const GOAL_HORN_DURATION_MS = 3_000;
 
 type GoalHornCleanup = () => void;
@@ -34,6 +113,8 @@ export function useGoalFlash(game: NhlGame | null): GoalFlashState | null {
           gameId: game.id,
           team: game.awayTeam,
           alignment: 'away',
+          awayScore: nextAwayScore,
+          homeScore: nextHomeScore,
         });
       } else if (homeIncrease > 0 && awayIncrease <= 0) {
         setGoalFlash({
@@ -41,6 +122,8 @@ export function useGoalFlash(game: NhlGame | null): GoalFlashState | null {
           gameId: game.id,
           team: game.homeTeam,
           alignment: 'home',
+          awayScore: nextAwayScore,
+          homeScore: nextHomeScore,
         });
       }
     }
@@ -97,6 +180,8 @@ export function useSelectedGamesGoalFlash(games: NhlGame[]): GoalFlashState | nu
           gameId: game.id,
           team: game.awayTeam,
           alignment: 'away',
+          awayScore,
+          homeScore,
         };
       } else if (homeIncrease > 0 && awayIncrease <= 0) {
         nextGoalFlash = {
@@ -104,6 +189,8 @@ export function useSelectedGamesGoalFlash(games: NhlGame[]): GoalFlashState | nu
           gameId: game.id,
           team: game.homeTeam,
           alignment: 'home',
+          awayScore,
+          homeScore,
         };
       }
     }

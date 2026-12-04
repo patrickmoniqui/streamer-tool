@@ -8,7 +8,7 @@ import { isFinalGame, isLiveGame } from '../lib/gameSelection';
 import { useCreditReveal } from '../lib/useCreditReveal';
 import { ScorebugCreditWatermark } from './ScorebugCreditWatermark';
 import { GoalFlash, type GoalFlashState } from './GoalFlash';
-import { GOAL_FLASH_DURATION_MS } from '../lib/useGoalEffects';
+import { GOAL_FLASH_DURATION_MS, useGoalFlashWithScorer } from '../lib/useGoalEffects';
 import type { GoalAnimationStyle, NhlGame, OverlayLayout, OverlayStyle } from '../lib/types';
 
 interface MultiScoreboardCardProps {
@@ -224,11 +224,13 @@ export function MultiScoreboardCard({
 
     setManualGoalFlash({
       key: debugGoalFlash.key,
+      gameId: previewGame.id,
       team:
         debugGoalFlash.alignment === 'away'
           ? previewGame.awayTeam
           : previewGame.homeTeam,
       alignment: debugGoalFlash.alignment,
+      preview: true,
     });
   }, [debugGoalFlash, games, primaryGame]);
 
@@ -245,6 +247,8 @@ export function MultiScoreboardCard({
 
     return () => window.clearTimeout(timeoutId);
   }, [manualGoalFlash]);
+
+  const manualGoalFlashWithScorer = useGoalFlashWithScorer(manualGoalFlash, games);
 
   if (!games.length) {
     return (
@@ -388,10 +392,10 @@ export function MultiScoreboardCard({
           </div>
         </div>
       ) : null}
-      {manualGoalFlash ? (
+      {manualGoalFlashWithScorer ? (
         <GoalFlash
-          key={manualGoalFlash.key}
-          goalFlash={manualGoalFlash}
+          key={manualGoalFlashWithScorer.key}
+          goalFlash={manualGoalFlashWithScorer}
           animationStyle={goalAnimation}
         />
       ) : null}

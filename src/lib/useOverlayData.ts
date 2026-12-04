@@ -35,8 +35,13 @@ function mergeHistoricalGames(
   const mergedById = new Map(currentGames.map((game) => [game.id, game]));
 
   for (const game of historicalGames) {
-    if (!mergedById.has(game.id)) {
+    const currentGame = mergedById.get(game.id);
+
+    if (!currentGame) {
       mergedById.set(game.id, game);
+    } else if (!currentGame.goals && game.goals) {
+      // Schedule entries don't carry scorers; keep them from the score feed.
+      mergedById.set(game.id, { ...currentGame, goals: game.goals });
     }
   }
 

@@ -61,6 +61,30 @@ export interface TeamRecord {
   darkLogo?: string;
 }
 
+export interface GoalAssist {
+  playerId: number;
+  name: NamedValue;
+  assistsToDate?: number;
+}
+
+export interface GoalEvent {
+  playerId: number;
+  name: NamedValue;
+  firstName?: NamedValue;
+  lastName?: NamedValue;
+  mugshot?: string;
+  teamAbbrev: string;
+  goalsToDate?: number;
+  strength?: string;
+  goalModifier?: string;
+  timeInPeriod?: string;
+  period?: number;
+  periodDescriptor?: PeriodDescriptor;
+  awayScore: number;
+  homeScore: number;
+  assists?: GoalAssist[];
+}
+
 export interface NhlGame {
   id: number;
   sport?: Sport;
@@ -78,6 +102,7 @@ export interface NhlGame {
   clock?: ClockState | null;
   periodDescriptor?: PeriodDescriptor;
   seriesStatus?: SeriesStatus;
+  goals?: GoalEvent[];
 }
 
 export interface ScheduleDay {
