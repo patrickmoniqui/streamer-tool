@@ -1249,6 +1249,39 @@ body.globe-transparent-shell {
   background: transparent;
 }
 
+/* Shown only while chat has been disconnected past a grace period. */
+.globe-chat-offline {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(10, 16, 26, 0.78);
+  color: #fff;
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+}
+
+.globe-chat-offline-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f04b56;
+  animation: globe-chat-offline-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes globe-chat-offline-pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
 .globe-canvas {
   position: absolute;
   inset: 0;
