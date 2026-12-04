@@ -1449,6 +1449,78 @@ body.globe-transparent-shell {
   font-size: clamp(4rem, 10vw, 12rem);
 }
 
+/* Full-screen overlay: scorer card is a lower third under the team burst. */
+.live-goal-stage .goal-flash-scorer {
+  inset: auto auto clamp(24px, 6vh, 72px) 50%;
+  width: min(1100px, calc(100vw - 48px));
+  gap: clamp(16px, 2vw, 32px);
+  padding: clamp(14px, 1.6vw, 24px) clamp(20px, 2.4vw, 40px);
+  border-radius: clamp(12px, 1.2vw, 20px);
+  background:
+    linear-gradient(90deg, rgba(var(--goal-flash-rgb), 1) 0 10px, transparent 10px),
+    linear-gradient(110deg, rgba(10, 16, 26, 0.94), rgba(10, 16, 26, 0.82) 60%, rgba(var(--goal-flash-rgb), 0.5));
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+  justify-content: flex-start;
+  animation-name: goal-scorer-in-lower-third, goal-scorer-out;
+}
+
+.live-goal-stage .goal-flash-scorer-logo {
+  width: clamp(80px, 8vw, 140px);
+  height: clamp(80px, 8vw, 140px);
+}
+
+.live-goal-stage .goal-flash-scorer-logo.goal-flash-logo-fallback {
+  font-size: clamp(1.8rem, 3vw, 3.2rem);
+}
+
+.live-goal-stage .goal-flash-scorer-photo {
+  width: clamp(96px, 10vw, 168px);
+  height: clamp(96px, 10vw, 168px);
+  border-width: 4px;
+}
+
+.live-goal-stage .goal-flash-scorer-initials {
+  font-size: clamp(2rem, 4vw, 4rem);
+}
+
+.live-goal-stage .goal-flash-scorer-body {
+  gap: clamp(6px, 0.8vw, 12px);
+}
+
+.live-goal-stage .goal-flash-scorer-name-row {
+  gap: clamp(10px, 1.2vw, 18px);
+}
+
+.live-goal-stage .goal-flash-scorer-name {
+  font-size: clamp(2.4rem, 4.4vw, 5rem);
+}
+
+.live-goal-stage .goal-flash-scorer-count {
+  font-size: clamp(1.6rem, 2.6vw, 3rem);
+}
+
+.live-goal-stage .goal-flash-scorer-tag {
+  padding: 4px 10px;
+  font-size: clamp(1rem, 1.4vw, 1.6rem);
+}
+
+.live-goal-stage .goal-flash-scorer-assists {
+  font-size: clamp(1.1rem, 1.8vw, 2rem);
+  white-space: normal;
+}
+
+@keyframes goal-scorer-in-lower-third {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 40px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
 .live-goal-error {
   position: fixed;
   left: 18px;
@@ -2535,6 +2607,235 @@ body.globe-transparent-shell {
 
   100% {
     transform: scale(1.04);
+    opacity: 0;
+  }
+}
+
+/* Scorer + assists card: second beat after the team burst. */
+.goal-flash-scorer {
+  --goal-flash-rgb: 245, 182, 62;
+  --goal-scorer-delay: 10000ms;
+  --goal-scorer-elapsed: 0ms;
+  /* When the card finishes fading out, measured from the goal: in at 10s
+     (SCORER_CARD_DELAY_MS in GoalFlash.tsx), out at 20s. */
+  --goal-scorer-end: 20s;
+  --goal-scorer-out: 0.8s;
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 10px 16px;
+  background:
+    linear-gradient(90deg, rgba(var(--goal-flash-rgb), 0.95) 0 6px, transparent 6px),
+    linear-gradient(130deg, rgba(14, 22, 34, 0.97), rgba(var(--goal-flash-rgb), 0.55)),
+    #0e1622;
+  color: #fff;
+  text-align: left;
+  animation:
+    goal-scorer-in 0.7s cubic-bezier(0.16, 0.72, 0.24, 1) var(--goal-scorer-delay) both,
+    goal-scorer-out var(--goal-scorer-out) ease-in
+      calc(var(--goal-scorer-end) - var(--goal-scorer-out) - var(--goal-scorer-elapsed)) forwards;
+}
+
+.goal-flash-scorer-home {
+  --goal-flash-rgb: 214, 46, 56;
+}
+
+/* Scoring team's logo, pinned to the right end of the card. */
+.goal-flash-scorer-logo {
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  margin-left: auto;
+  object-fit: contain;
+  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.4));
+}
+
+.goal-flash-scorer-logo.goal-flash-logo-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: "Barlow Condensed", "Arial Narrow", sans-serif;
+  font-size: 1.1rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+}
+
+.goal-flash-scorer-photo {
+  position: relative;
+  flex: 0 0 auto;
+  width: 52px;
+  height: 52px;
+  overflow: hidden;
+  border: 2px solid rgba(var(--goal-flash-rgb), 0.95);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.35);
+}
+
+.goal-flash-scorer-photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center top;
+}
+
+.goal-flash-scorer-initials {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  font-family: "Barlow Condensed", "Arial Narrow", sans-serif;
+  font-size: 1.3rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+}
+
+.goal-flash-scorer-body {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.goal-flash-scorer-name-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.goal-flash-scorer-name {
+  overflow: hidden;
+  font-family: "Barlow Condensed", "Arial Narrow", sans-serif;
+  font-size: 1.6rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  text-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+.goal-flash-scorer-count {
+  font-family: "Barlow Condensed", "Arial Narrow", sans-serif;
+  font-size: 1.2rem;
+  font-weight: 700;
+  opacity: 0.8;
+}
+
+.goal-flash-scorer-tag {
+  align-self: center;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(var(--goal-flash-rgb), 0.95);
+  font-family: "Barlow Condensed", "Arial Narrow", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  line-height: 1.1;
+}
+
+.goal-flash-scorer-assists {
+  overflow: hidden;
+  font-size: 0.9rem;
+  font-weight: 600;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.92;
+}
+
+.goal-flash-scorer-label {
+  margin-right: 6px;
+  font-size: 0.72em;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  opacity: 0.7;
+}
+
+.goal-flash-scorer-time {
+  margin-left: 10px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.7;
+}
+
+.goal-flash-scorer-time::before {
+  content: "\00b7";
+  margin-right: 10px;
+}
+
+/* Compact scorebug strip (~66px tall): full-height mugshot tile + two tight lines. */
+.scoreboard-card[data-layout="compact"] .goal-flash-scorer {
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 0 14px 0 0;
+}
+
+.scoreboard-card[data-layout="compact"] .goal-flash-scorer-photo {
+  align-self: stretch;
+  width: 66px;
+  height: auto;
+  border: 0;
+  border-right: 3px solid rgba(var(--goal-flash-rgb), 0.95);
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.scoreboard-card[data-layout="compact"] .goal-flash-scorer-body {
+  flex: 1 1 auto;
+  gap: 3px;
+}
+
+.scoreboard-card[data-layout="compact"] .goal-flash-scorer-name-row {
+  gap: 6px;
+}
+
+.scoreboard-card[data-layout="compact"] .goal-flash-scorer-name {
+  font-size: 1.4rem;
+}
+
+.scoreboard-card[data-layout="compact"] .goal-flash-scorer-count {
+  font-size: 1.05rem;
+}
+
+.scoreboard-card[data-layout="compact"] .goal-flash-scorer-tag {
+  padding: 1px 5px;
+  font-size: 0.72rem;
+}
+
+.scoreboard-card[data-layout="compact"] .goal-flash-scorer-assists {
+  font-size: 0.8rem;
+}
+
+.scoreboard-card[data-layout="compact"] .goal-flash-scorer-time {
+  margin-left: 6px;
+}
+
+.scoreboard-card[data-layout="compact"] .goal-flash-scorer-time::before {
+  margin-right: 6px;
+}
+
+@keyframes goal-scorer-in {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes goal-scorer-out {
+  to {
     opacity: 0;
   }
 }

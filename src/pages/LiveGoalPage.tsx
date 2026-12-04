@@ -2,7 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { GoalFlash, type GoalFlashState } from '../components/GoalFlash';
 import { getAnalyticsInstallId, getInstallIdFromSearch, trackAnalyticsEvent } from '../lib/analytics';
 import { parseConfig } from '../lib/urlState';
-import { GOAL_FLASH_DURATION_MS, useGoalHorn, useSelectedGamesGoalFlash } from '../lib/useGoalEffects';
+import {
+  GOAL_FLASH_DURATION_MS,
+  useGoalFlashWithScorer,
+  useGoalHorn,
+  useSelectedGamesGoalFlash,
+} from '../lib/useGoalEffects';
 import { useOverlayData } from '../lib/useOverlayData';
 
 function parseDebugGoal(search: string): 'away' | 'home' | null {
@@ -27,7 +32,10 @@ export function LiveGoalPage() {
       ? [data.selectedGame]
       : [];
   const detectedGoalFlash = useSelectedGamesGoalFlash(gamesToWatch);
-  const activeGoalFlash = manualGoalFlash ?? detectedGoalFlash;
+  const activeGoalFlash = useGoalFlashWithScorer(
+    manualGoalFlash ?? detectedGoalFlash,
+    gamesToWatch,
+  );
 
   useGoalHorn(activeGoalFlash, config.muted);
 
@@ -52,6 +60,7 @@ export function LiveGoalPage() {
       gameId: game.id,
       team: debugGoal === 'away' ? game.awayTeam : game.homeTeam,
       alignment: debugGoal,
+      preview: true,
     });
   }, [data.selectedGame, data.selectedGames, debugGoal]);
 

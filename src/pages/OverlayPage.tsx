@@ -24,6 +24,16 @@ export function OverlayPage() {
   );
   const { data, error } = useOverlayData(config);
   const previousGame = findPreviousFinalGame(data.selectedGame, data.games);
+  // `?debugGoal=away|home` replays a goal (with scorer card) once a game loads.
+  const debugGoalAlignment = useMemo((): 'away' | 'home' | null => {
+    const value = new URLSearchParams(window.location.search).get('debugGoal')?.toLowerCase();
+    return value === 'away' || value === 'home' ? value : null;
+  }, []);
+  const hasGame = Boolean(data.selectedGame ?? data.selectedGames[0]);
+  const debugGoalFlash = useMemo(
+    () => (debugGoalAlignment && hasGame ? { key: Date.now(), alignment: debugGoalAlignment } : null),
+    [debugGoalAlignment, hasGame],
+  );
 
   useEffect(() => {
     void trackAnalyticsEvent('overlay_loaded', config, { installId });
@@ -75,6 +85,7 @@ export function OverlayPage() {
           layout={config.layout}
           goalAnimation={config.goalAnimation}
           showCredit
+          debugGoalFlash={debugGoalFlash}
           className="overlay-card"
         />
       )}

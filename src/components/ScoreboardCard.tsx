@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   getCompactSeriesState,
   getUpcomingCountdownDetail,
@@ -10,7 +10,12 @@ import { isFinalGame, isLiveGame, isUpcomingGame } from '../lib/gameSelection';
 import { useCreditReveal } from '../lib/useCreditReveal';
 import { ScorebugCreditWatermark } from './ScorebugCreditWatermark';
 import { GoalFlash, type GoalFlashState } from './GoalFlash';
-import { GOAL_FLASH_DURATION_MS, useGoalFlash, useGoalHorn } from '../lib/useGoalEffects';
+import {
+  GOAL_FLASH_DURATION_MS,
+  useGoalFlash,
+  useGoalFlashWithScorer,
+  useGoalHorn,
+} from '../lib/useGoalEffects';
 import type {
   GoalAnimationStyle,
   NhlGame,
@@ -302,9 +307,11 @@ export function ScoreboardCard({
 
     setManualGoalFlash({
       key: debugGoalFlash.key,
+      gameId: game.id,
       team:
         debugGoalFlash.alignment === 'away' ? game.awayTeam : game.homeTeam,
       alignment: debugGoalFlash.alignment,
+      preview: true,
     });
   }, [debugGoalFlash, game]);
 
@@ -322,7 +329,8 @@ export function ScoreboardCard({
     return () => window.clearTimeout(timeoutId);
   }, [manualGoalFlash]);
 
-  const activeGoalFlash = manualGoalFlash ?? goalFlash;
+  const scorerGames = useMemo(() => (game ? [game] : []), [game]);
+  const activeGoalFlash = useGoalFlashWithScorer(manualGoalFlash ?? goalFlash, scorerGames);
 
   useGoalHorn(activeGoalFlash, muted);
 
