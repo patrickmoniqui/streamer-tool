@@ -12,6 +12,7 @@ import {
 } from '../lib/adminAnalytics';
 import { TwitchConnection } from '../components/TwitchConnection';
 import { ConcurrencyChart, formatBucket } from '../components/admin/ConcurrencyChart';
+import { ErrorsSection } from '../components/admin/ErrorsSection';
 import {
   getBrowserTwitchIdentity,
   getTwitchConnectToken,
@@ -307,40 +308,83 @@ export function AdminPage() {
     (check): check is HealthCheckSummary => Boolean(check),
   );
   const checkStatuses = checks.map((check) => checkStatus(check, now, intervalMinutes));
-  const cronStale = dashboard ? !dashboard.lastSampleAt || now - dashboard.lastSampleAt > CRON_STALE_MS : false;
+  const cron = dashboard?.cron ?? null;
+  const cronLastRun = cron?.lastRunAt ?? null;
+  const cronStale = dashboard ? !cronLastRun || now - cronLastRun > CRON_STALE_MS : false;
   const apiStatus: Status = apiOk === null ? 'unknown' : apiOk ? 'good' : 'critical';
 
+  const SEVERITY: Record<Status, number> = { good: 0, unknown: 1, warning: 2, critical: 3 };
   let overall: Status = 'good';
   const problems: string[] = [];
-  if (apiStatus === 'critical') {
-    overall = 'critical';
-    problems.push('The Worker API is not responding.');
-  }
+  const raise = (level: Status, problem: string) => {
+    if (SEVERITY[level] > SEVERITY[overall]) overall = level;
+    problems.push(problem);
+  };
+
+  if (apiStatus === 'critical') raise('critical', 'The Worker API is not responding.');
   checks.forEach((check, index) => {
     const label = CHECK_LABELS[check.name]?.label ?? check.name;
     if (checkStatuses[index] === 'critical') {
-      overall = check.name === 'database' ? 'critical' : overall === 'critical' ? overall : 'warning';
-      problems.push(`${label} failed its last check${check.detail ? ` (${check.detail})` : ''}.`);
-    } else if (checkStatuses[index] === 'warning' && overall === 'good') {
-      overall = 'warning';
-      problems.push(`${label} had failures in this range.`);
+      raise(
+        check.name === 'database' ? 'critical' : 'warning',
+        `${label} failed its last check${check.detail ? ` (${check.detail})` : ''}.`,
+      );
+    } else if (checkStatuses[index] === 'warning') {
+      raise('warning', `${label} had failures in this range.`);
     }
   });
-  if (cronStale && dashboard) {
-    if (overall === 'good') overall = 'warning';
-    problems.push(
-      dashboard.lastSampleAt
-        ? `The cron trigger last ran ${formatAge(dashboard.lastSampleAt, now)}.`
-        : 'The cron trigger has not recorded any samples yet.',
-    );
+
+  if (dashboard) {
+    if (!cron) {
+      raise(
+        'unknown',
+        "The every-minute job hasn't run yet. Cloudflare can take up to 15 minutes to start a new schedule after a deploy.",
+      );
+    } else if (!cron.ok) {
+      raise('warning', `The every-minute job failed ${formatAge(cron.lastRunAt, now)}: ${cron.error ?? 'unknown error'}.`);
+    } else if (cronStale) {
+      raise('warning', `The every-minute job stopped. It last ran ${formatAge(cron.lastRunAt, now)}.`);
+    }
   }
+
+  const recentErrors = dashboard?.errors?.recent;
+  if (recentErrors) {
+    const { worker, upstream } = recentErrors;
+    const serverRate = worker.requests ? worker.server5xx / worker.requests : 0;
+    if (worker.server5xx >= 3 && serverRate >= 0.05) {
+      raise(
+        'critical',
+        `${Math.round(serverRate * 100)}% of requests failed with a server error in the last 15 minutes (${formatNumber(worker.server5xx)}).`,
+      );
+    } else if (worker.server5xx > 0) {
+      raise('warning', `${formatNumber(worker.server5xx)} server errors (5xx) in the last 15 minutes.`);
+    }
+    if (worker.rateLimited > 0) {
+      raise('warning', `${formatNumber(worker.rateLimited)} requests got 429 Too Many Requests in the last 15 minutes.`);
+    }
+    const refused = upstream.rateLimited + upstream.server5xx + upstream.network;
+    if (refused > 0) {
+      raise(
+        'warning',
+        `The NHL or ESPN API refused ${formatNumber(refused)} calls in the last 15 minutes${worker.stale ? `; overlays got cached scores ${formatNumber(worker.stale)} times` : ''}.`,
+      );
+    }
+    if (recentErrors.overlayIssues > 0) {
+      const affected = dashboard?.errors?.overlaysWithIssues.length ?? 0;
+      raise(
+        'warning',
+        `Overlays reported ${formatNumber(recentErrors.overlayIssues)} errors in the last 15 minutes${affected ? ` (${affected} live ${affected === 1 ? 'overlay' : 'overlays'} affected)` : ''}.`,
+      );
+    }
+  }
+
   if (dashboard && !checks.length && overall === 'good') overall = 'unknown';
 
   const overallText =
     overall === 'good'
       ? 'All systems operational'
       : overall === 'unknown'
-        ? 'Waiting for the first health checks'
+        ? 'Waiting for the first scheduled checks'
         : overall === 'critical'
           ? 'Service disruption'
           : 'Degraded performance';
@@ -589,7 +633,7 @@ export function AdminPage() {
               <div>
                 <dt>Cron</dt>
                 <dd className={cronStale ? 'is-warning' : ''}>
-                  {dashboard ? formatAge(dashboard.lastSampleAt, now) : '—'}
+                  {dashboard ? (cron && !cron.ok ? 'Failing' : formatAge(cronLastRun, now)) : '—'}
                 </dd>
               </div>
             </dl>
@@ -662,6 +706,17 @@ export function AdminPage() {
           )}
         </div>
       </section>
+
+      <ErrorsSection
+        errors={dashboard?.errors}
+        range={range}
+        rangeLabel={RANGE_LABELS[range]}
+        bucketMs={dashboard?.bucketMs ?? 60_000}
+        rangeMs={dashboard?.rangeMs ?? 3_600_000}
+        endAt={dashboard?.generatedAt ?? now}
+        now={now}
+        formatAge={formatAge}
+      />
 
       {/* ---- Usage ---- */}
       <section className="ops-section">

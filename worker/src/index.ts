@@ -874,15 +874,24 @@ async function fetchSoccerGames(date: Date, env: Env): Promise<NormalizedGame[]>
   );
   upstreamUrl.searchParams.set('dates', formatEspnDate(date));
 
-  const response = await fetch(upstreamUrl.toString(), {
-    headers: {
-      Accept: 'application/json',
-    },
-    cf: {
-      cacheEverything: true,
-      cacheTtl: buildCacheTtl('/soccer/score/now'),
-    },
-  });
+  let response: Response;
+
+  try {
+    response = await fetch(upstreamUrl.toString(), {
+      headers: {
+        Accept: 'application/json',
+      },
+      cf: {
+        cacheEverything: true,
+        cacheTtl: buildCacheTtl('/soccer/score/now'),
+      },
+    });
+  } catch (error) {
+    countRequest('upstream:soccer', 'network');
+    throw error;
+  }
+
+  countRequest('upstream:soccer', getUpstreamOutcome(response.status));
 
   if (!response.ok) {
     throw new Error(`Soccer scoreboard failed with ${response.status}`);
@@ -1401,7 +1410,46 @@ async function ensureOverlayPresenceSchema(db: D1Database): Promise<void> {
         ON overlay_presence(last_seen)
     `),
   ]);
+
+  // Columns added after the table first shipped: errors the overlay reported.
+  const columns = await db.prepare('PRAGMA table_info(overlay_presence)').all<{ name: string }>();
+  const existing = new Set((columns.results ?? []).map((column) => column.name));
+  const additions = [
+    ['issue_count', 'INTEGER NOT NULL DEFAULT 0'],
+    ['last_issue', 'TEXT'],
+    ['last_issue_at', 'INTEGER'],
+  ].filter(([name]) => !existing.has(name));
+
+  for (const [name, definition] of additions) {
+    try {
+      await db.prepare(`ALTER TABLE overlay_presence ADD COLUMN ${name} ${definition}`).run();
+    } catch {
+      // Another isolate added it first.
+    }
+  }
+
   overlayPresenceSchemaReady = true;
+}
+
+const OVERLAY_ISSUE_KIND_PATTERN = /^[a-z0-9][a-z0-9:-]{0,39}$/;
+
+/** Reads `{ "score:429": 3, "chat-reconnect": 1 }` from a heartbeat, largest first. */
+function parseOverlayIssues(value: unknown): Array<[string, number]> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return [];
+  }
+
+  return Object.entries(value as Record<string, unknown>)
+    .filter(
+      (entry): entry is [string, number] =>
+        OVERLAY_ISSUE_KIND_PATTERN.test(entry[0]) &&
+        typeof entry[1] === 'number' &&
+        Number.isFinite(entry[1]) &&
+        entry[1] >= 1,
+    )
+    .map(([kind, count]): [string, number] => [kind, Math.min(1000, Math.floor(count))])
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 20);
 }
 
 function getPresenceId(value: unknown, maxLength = 100): string | null {
@@ -1469,9 +1517,32 @@ async function handleOverlayHeartbeat(
         ? `install:${installId}`
         : `instance:${instanceId}`;
   const now = Date.now();
+  const issues = parseOverlayIssues(payload.issues);
+  const issueTotal = issues.reduce((sum, [, count]) => sum + count, 0);
+  const lastIssue =
+    typeof payload.lastIssue === 'string' && OVERLAY_ISSUE_KIND_PATTERN.test(payload.lastIssue)
+      ? payload.lastIssue
+      : issues[0]?.[0] ?? null;
 
   try {
     await ensureOverlayPresenceSchema(db);
+
+    if (issueTotal > 0) {
+      await ensureOpsSchema(db);
+      const bucket = Math.floor(now / 60_000) * 60_000;
+      await db.batch([
+        ...issues.map(([kind, count]) =>
+          db
+            .prepare(
+              `
+                INSERT INTO client_issue_stats (bucket, overlay, kind, count) VALUES (?, ?, ?, ?)
+                ON CONFLICT(bucket, overlay, kind) DO UPDATE SET count = count + excluded.count
+              `,
+            )
+            .bind(bucket, overlay, kind, count),
+        ),
+      ]);
+    }
 
     if (payload.ended === true) {
       await db
@@ -1483,17 +1554,32 @@ async function handleOverlayHeartbeat(
         .prepare(
           `
             INSERT INTO overlay_presence (
-              instance_id, overlay, owner_key, channel, install_id, started_at, last_seen
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+              instance_id, overlay, owner_key, channel, install_id, started_at, last_seen,
+              issue_count, last_issue, last_issue_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(instance_id) DO UPDATE SET
               overlay = excluded.overlay,
               owner_key = excluded.owner_key,
               channel = excluded.channel,
               install_id = excluded.install_id,
-              last_seen = excluded.last_seen
+              last_seen = excluded.last_seen,
+              issue_count = overlay_presence.issue_count + excluded.issue_count,
+              last_issue = COALESCE(excluded.last_issue, overlay_presence.last_issue),
+              last_issue_at = COALESCE(excluded.last_issue_at, overlay_presence.last_issue_at)
           `,
         )
-        .bind(instanceId, overlay, ownerKey, channel, installId, now, now)
+        .bind(
+          instanceId,
+          overlay,
+          ownerKey,
+          channel,
+          installId,
+          now,
+          now,
+          issueTotal,
+          issueTotal > 0 ? lastIssue : null,
+          issueTotal > 0 ? now : null,
+        )
         .run();
     }
 
@@ -1625,8 +1711,148 @@ async function ensureOpsSchema(db: D1Database): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_health_checks_name_time
         ON health_checks(check_name, checked_at)
     `),
+    db.prepare(`
+      CREATE TABLE IF NOT EXISTS request_stats (
+        bucket INTEGER NOT NULL,
+        route TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        count INTEGER NOT NULL,
+        PRIMARY KEY (bucket, route, outcome)
+      )
+    `),
+    db.prepare(`
+      CREATE TABLE IF NOT EXISTS client_issue_stats (
+        bucket INTEGER NOT NULL,
+        overlay TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        count INTEGER NOT NULL,
+        PRIMARY KEY (bucket, overlay, kind)
+      )
+    `),
+    db.prepare(`
+      CREATE TABLE IF NOT EXISTS ops_state (
+        key TEXT PRIMARY KEY NOT NULL,
+        value TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    `),
   ]);
   opsSchemaReady = true;
+}
+
+// ---------------------------------------------------------------------------
+// Request outcomes: counted in memory per isolate, flushed to D1 about every
+// 30s as one upsert per (minute, route, outcome). Counts are approximate: an
+// isolate that is evicted before flushing loses its last few seconds.
+// ---------------------------------------------------------------------------
+
+type RequestOutcome = 'ok' | '4xx' | '429' | '5xx' | 'stale' | 'network';
+const REQUEST_FLUSH_EVERY_MS = 30_000;
+const requestCounters = new Map<string, number>();
+let lastRequestFlushAt = 0;
+
+function getRouteGroup(pathname: string): string {
+  if (pathname.startsWith('/auth/twitch/')) return 'auth';
+  if (pathname.startsWith('/api/twitch/')) return 'twitch';
+  if (pathname.startsWith('/api/dancefloor/')) return 'dancefloor';
+  if (pathname === '/api/analytics/heartbeat') return 'heartbeat';
+  if (pathname === '/api/analytics/events') return 'events';
+  if (pathname.startsWith('/api/analytics/')) return 'admin';
+  if (pathname.startsWith('/api/me/') || pathname.startsWith('/api/game-score-profiles/')) return 'profiles';
+  if (pathname.startsWith('/api/globe/profiles/')) return 'globe-profile';
+  if (pathname.startsWith('/api/globe/')) return 'globe';
+  if (pathname.startsWith('/api/soccer/')) return 'soccer';
+  if (/^\/api\/(?:nhl\/)?(?:score|schedule)\//.test(pathname)) return 'nhl';
+  return 'other';
+}
+
+function getResponseOutcome(response: Response): RequestOutcome {
+  if (response.headers.get('X-Upstream-Stale') === '1') return 'stale';
+  if (response.status === 429) return '429';
+  if (response.status >= 500) return '5xx';
+  if (response.status >= 400) return '4xx';
+  return 'ok';
+}
+
+function getUpstreamOutcome(status: number | null): RequestOutcome {
+  if (status === null) return 'network';
+  if (status === 429) return '429';
+  if (status >= 500) return '5xx';
+  if (status >= 400) return '4xx';
+  return 'ok';
+}
+
+function countRequest(route: string, outcome: RequestOutcome, now = Date.now()): void {
+  const key = `${Math.floor(now / 60_000) * 60_000}|${route}|${outcome}`;
+  requestCounters.set(key, (requestCounters.get(key) ?? 0) + 1);
+
+  if (!lastRequestFlushAt) {
+    lastRequestFlushAt = now;
+  }
+}
+
+async function flushRequestCounters(env: Env): Promise<void> {
+  const db = getAnalyticsDb(env);
+
+  if (!db || !requestCounters.size) {
+    return;
+  }
+
+  const entries = [...requestCounters.entries()];
+  requestCounters.clear();
+  lastRequestFlushAt = Date.now();
+
+  try {
+    await ensureOpsSchema(db);
+    const statement = db.prepare(`
+      INSERT INTO request_stats (bucket, route, outcome, count) VALUES (?, ?, ?, ?)
+      ON CONFLICT(bucket, route, outcome) DO UPDATE SET count = count + excluded.count
+    `);
+
+    for (let index = 0; index < entries.length; index += 50) {
+      await db.batch(
+        entries.slice(index, index + 50).map(([key, count]) => {
+          const [bucket, route, outcome] = key.split('|');
+          return statement.bind(Number(bucket), route, outcome, count);
+        }),
+      );
+    }
+  } catch {
+    // Dropped on purpose: retrying would let a broken DB grow memory forever.
+  }
+}
+
+function maybeFlushRequestCounters(env: Env, ctx: ExecutionContext): void {
+  if (
+    requestCounters.size &&
+    (Date.now() - lastRequestFlushAt >= REQUEST_FLUSH_EVERY_MS || requestCounters.size > 200)
+  ) {
+    lastRequestFlushAt = Date.now();
+    ctx.waitUntil(flushRequestCounters(env));
+  }
+}
+
+interface CronState {
+  lastRunAt: number;
+  ok: boolean;
+  error: string | null;
+  durationMs: number;
+}
+
+async function writeCronState(db: D1Database, state: CronState): Promise<void> {
+  try {
+    await db
+      .prepare(
+        `
+          INSERT INTO ops_state (key, value, updated_at) VALUES ('cron', ?, ?)
+          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+        `,
+      )
+      .bind(JSON.stringify(state), state.lastRunAt)
+      .run();
+  } catch {
+    // Nothing else to report it to.
+  }
 }
 
 /** Saves how many overlays are live right now, one row per overlay kind plus 'all'. */
@@ -1751,6 +1977,8 @@ async function pruneOpsData(db: D1Database, now: number): Promise<void> {
       .prepare('DELETE FROM overlay_concurrency_samples WHERE bucket < ?')
       .bind(now - CONCURRENCY_RETENTION_MS),
     db.prepare('DELETE FROM health_checks WHERE checked_at < ?').bind(now - HEALTH_RETENTION_MS),
+    db.prepare('DELETE FROM request_stats WHERE bucket < ?').bind(now - CONCURRENCY_RETENTION_MS),
+    db.prepare('DELETE FROM client_issue_stats WHERE bucket < ?').bind(now - CONCURRENCY_RETENTION_MS),
   ]);
 }
 
@@ -1761,19 +1989,214 @@ async function runOpsCron(env: Env, scheduledTime: number): Promise<void> {
     return;
   }
 
-  await ensureOpsSchema(db);
-  const minute = new Date(scheduledTime).getUTCMinutes();
-  const tasks: Array<Promise<unknown>> = [recordConcurrencySample(db, scheduledTime)];
+  const startedAt = Date.now();
+  let error: string | null = null;
 
-  if (minute % HEALTH_CHECK_EVERY_MINUTES === 0) {
-    tasks.push(runHealthChecks(env, db, scheduledTime));
+  try {
+    await ensureOpsSchema(db);
+    const minute = new Date(scheduledTime).getUTCMinutes();
+    const tasks: Array<Promise<unknown>> = [
+      recordConcurrencySample(db, scheduledTime),
+      flushRequestCounters(env),
+    ];
+
+    if (minute % HEALTH_CHECK_EVERY_MINUTES === 0) {
+      tasks.push(runHealthChecks(env, db, scheduledTime));
+    }
+
+    if (minute === 7) {
+      tasks.push(pruneOpsData(db, scheduledTime));
+    }
+
+    const results = await Promise.allSettled(tasks);
+    const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+
+    if (failure) {
+      error = failure.reason instanceof Error ? failure.reason.message : String(failure.reason);
+    }
+  } catch (caught) {
+    error = caught instanceof Error ? caught.message : String(caught);
   }
 
-  if (minute === 7) {
-    tasks.push(pruneOpsData(db, scheduledTime));
+  await writeCronState(db, {
+    lastRunAt: startedAt,
+    ok: error === null,
+    error: error?.slice(0, 300) ?? null,
+    durationMs: Date.now() - startedAt,
+  });
+}
+
+const ERROR_RECENT_WINDOW_MS = 15 * 60_000;
+
+interface OutcomeCounts {
+  requests: number;
+  ok: number;
+  client4xx: number;
+  rateLimited: number;
+  server5xx: number;
+  stale: number;
+  network: number;
+}
+
+function emptyOutcomes(): OutcomeCounts {
+  return { requests: 0, ok: 0, client4xx: 0, rateLimited: 0, server5xx: 0, stale: 0, network: 0 };
+}
+
+function addOutcome(target: OutcomeCounts, outcome: string, count: number): void {
+  target.requests += count;
+  if (outcome === 'ok') target.ok += count;
+  else if (outcome === '4xx') target.client4xx += count;
+  else if (outcome === '429') target.rateLimited += count;
+  else if (outcome === '5xx') target.server5xx += count;
+  else if (outcome === 'stale') target.stale += count;
+  else if (outcome === 'network') target.network += count;
+}
+
+/** Errors users hit: Worker responses, upstream API refusals and what overlays report. */
+async function fetchErrorSummary(db: D1Database, now: number, since: number, bucketMs: number) {
+  const recentSince = now - ERROR_RECENT_WINDOW_MS;
+  const [series, issueSeries, byRoute, recent, recentIssues, issueKinds, overlaysWithIssues] =
+    await db.batch<Record<string, unknown>>([
+      db
+        .prepare(
+          `
+            SELECT (CAST(bucket AS INTEGER) / CAST(?1 AS INTEGER)) * CAST(?1 AS INTEGER) AS t, outcome, SUM(count) AS n
+            FROM request_stats
+            WHERE bucket >= ?2 AND route NOT LIKE 'upstream:%'
+            GROUP BY t, outcome
+            ORDER BY t
+          `,
+        )
+        .bind(bucketMs, since),
+      db
+        .prepare(
+          `
+            SELECT (CAST(bucket AS INTEGER) / CAST(?1 AS INTEGER)) * CAST(?1 AS INTEGER) AS t, SUM(count) AS n
+            FROM client_issue_stats
+            WHERE bucket >= ?2
+            GROUP BY t
+          `,
+        )
+        .bind(bucketMs, since),
+      db
+        .prepare('SELECT route, outcome, SUM(count) AS n FROM request_stats WHERE bucket >= ? GROUP BY route, outcome')
+        .bind(since),
+      db
+        .prepare(
+          `
+            SELECT CASE WHEN route LIKE 'upstream:%' THEN 'upstream' ELSE 'worker' END AS side, outcome, SUM(count) AS n
+            FROM request_stats
+            WHERE bucket >= ?
+            GROUP BY side, outcome
+          `,
+        )
+        .bind(recentSince),
+      db.prepare('SELECT SUM(count) AS n FROM client_issue_stats WHERE bucket >= ?').bind(recentSince),
+      db
+        .prepare(
+          `
+            SELECT kind, overlay, SUM(count) AS n FROM client_issue_stats
+            WHERE bucket >= ?
+            GROUP BY kind, overlay
+            ORDER BY n DESC
+            LIMIT 30
+          `,
+        )
+        .bind(since),
+      db
+        .prepare(
+          `
+            SELECT channel, overlay, owner_key, last_issue, last_issue_at, issue_count
+            FROM overlay_presence
+            WHERE last_seen >= ? AND last_issue_at >= ?
+            ORDER BY last_issue_at DESC
+            LIMIT 50
+          `,
+        )
+        .bind(now - OVERLAY_PRESENCE_LIVE_MS, recentSince),
+    ]);
+
+  const points = new Map<number, OutcomeCounts & { overlayIssues: number }>();
+  const pointAt = (t: number) => {
+    let point = points.get(t);
+    if (!point) {
+      point = { ...emptyOutcomes(), overlayIssues: 0 };
+      points.set(t, point);
+    }
+    return point;
+  };
+
+  for (const row of series.results ?? []) addOutcome(pointAt(getCount(row.t)), String(row.outcome), getCount(row.n));
+  for (const row of issueSeries.results ?? []) pointAt(getCount(row.t)).overlayIssues += getCount(row.n);
+
+  const totals = emptyOutcomes();
+  const routes = new Map<string, OutcomeCounts>();
+  const upstream = new Map<string, OutcomeCounts>();
+
+  for (const row of byRoute.results ?? []) {
+    const route = String(row.route);
+    const outcome = String(row.outcome);
+    const count = getCount(row.n);
+
+    if (route.startsWith('upstream:')) {
+      const source = route.slice('upstream:'.length);
+      const entry = upstream.get(source) ?? emptyOutcomes();
+      addOutcome(entry, outcome, count);
+      upstream.set(source, entry);
+    } else {
+      const entry = routes.get(route) ?? emptyOutcomes();
+      addOutcome(entry, outcome, count);
+      routes.set(route, entry);
+      addOutcome(totals, outcome, count);
+    }
   }
 
-  await Promise.all(tasks);
+  const recentWorker = emptyOutcomes();
+  const recentUpstream = emptyOutcomes();
+
+  for (const row of recent.results ?? []) {
+    addOutcome(row.side === 'upstream' ? recentUpstream : recentWorker, String(row.outcome), getCount(row.n));
+  }
+
+  const errorScore = (entry: OutcomeCounts) => entry.server5xx * 3 + entry.rateLimited * 2 + entry.client4xx + entry.stale;
+
+  return {
+    recentWindowMs: ERROR_RECENT_WINDOW_MS,
+    series: [...points.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([t, point]) => ({
+        t,
+        requests: point.requests,
+        server5xx: point.server5xx,
+        rateLimited: point.rateLimited,
+        client4xx: point.client4xx,
+        stale: point.stale,
+        overlayIssues: point.overlayIssues,
+      })),
+    totals,
+    recent: {
+      worker: recentWorker,
+      upstream: recentUpstream,
+      overlayIssues: getCount(recentIssues.results?.[0]?.n),
+    },
+    routes: [...routes.entries()]
+      .map(([route, counts]) => ({ route, ...counts }))
+      .sort((a, b) => errorScore(b) - errorScore(a) || b.requests - a.requests),
+    upstream: [...upstream.entries()].map(([source, counts]) => ({ source, ...counts })),
+    issueKinds: (issueKinds.results ?? []).map((row) => ({
+      kind: String(row.kind),
+      overlay: String(row.overlay),
+      count: getCount(row.n),
+    })),
+    overlaysWithIssues: (overlaysWithIssues.results ?? []).map((row) => ({
+      channel: typeof row.channel === 'string' ? row.channel : null,
+      overlay: String(row.overlay),
+      owner: String(row.owner_key).split(':')[0],
+      issue: typeof row.last_issue === 'string' ? row.last_issue : null,
+      at: getCount(row.last_issue_at),
+      count: getCount(row.issue_count),
+    })),
+  };
 }
 
 const DASHBOARD_RANGES: Record<string, { rangeMs: number; bucketMs: number }> = {
@@ -1814,7 +2237,7 @@ async function handleAnalyticsDashboard(request: Request, env: Env): Promise<Res
 
     // POST = "Run checks now": take a fresh sample and probe everything first.
     if (request.method === 'POST') {
-      await Promise.all([recordConcurrencySample(db, now), runHealthChecks(env, db, now)]);
+      await Promise.all([recordConcurrencySample(db, now), runHealthChecks(env, db, now), flushRequestCounters(env)]);
     }
 
     const [series, peakRow, averages, byOverlay, lastSample, lastHeartbeat, healthTotals, latest, recent, incidents] =
@@ -1901,6 +2324,16 @@ async function handleAnalyticsDashboard(request: Request, env: Env): Promise<Res
           )
           .bind(healthSince),
       ]);
+    const errors = await fetchErrorSummary(db, now, since, bucketMs);
+    const cronRow = await db.prepare("SELECT value FROM ops_state WHERE key = 'cron'").first<{ value: string }>();
+    let cron: CronState | null = null;
+
+    try {
+      cron = cronRow ? (JSON.parse(cronRow.value) as CronState) : null;
+    } catch {
+      cron = null;
+    }
+
     const live = await fetchLiveOverlaySummary(db);
     const totalsByCheck = new Map((healthTotals.results ?? []).map((row) => [String(row.check_name), row]));
     const recentByCheck = new Map<string, Array<{ t: number; ok: boolean; latencyMs: number }>>();
@@ -1924,6 +2357,8 @@ async function handleAnalyticsDashboard(request: Request, env: Env): Promise<Res
         live,
         lastHeartbeatAt: getCount(lastHeartbeat.results?.[0]?.last_seen) || null,
         lastSampleAt: getCount(lastSample.results?.[0]?.last_sample) || null,
+        cron,
+        errors,
         concurrency: {
           series: (series.results ?? []).map((row) => ({
             t: getCount(row.t),
@@ -2841,8 +3276,10 @@ async function proxyRequest(request: Request, env: Env): Promise<Response> {
         cacheTtlByStatus: { '200-299': buildCacheTtl(pathname), '300-599': 0 },
       },
     });
+    countRequest('upstream:nhl', getUpstreamOutcome(upstreamResponse.status));
   } catch {
     upstreamResponse = new Response(null, { status: 502 });
+    countRequest('upstream:nhl', 'network');
   }
 
   if (!upstreamResponse.ok) {
@@ -3355,8 +3792,7 @@ function handleTwitchLogout(request: Request, env: Env): Response {
   });
 }
 
-export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+async function routeRequest(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
     if (url.pathname.startsWith('/api/twitch/')) return handleSharedTwitch(request, env);
@@ -3457,6 +3893,29 @@ export default {
     }
 
     return proxyRequest(request, env);
+}
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    let response: Response;
+
+    try {
+      response = await routeRequest(request, env);
+    } catch {
+      // Uncaught errors would otherwise surface as Cloudflare error 1101 with
+      // no CORS headers, which the overlay can't even read.
+      response = new Response(JSON.stringify({ error: 'Internal error' }), {
+        status: 500,
+        headers: buildPublicCorsHeaders(),
+      });
+    }
+
+    if (request.method !== 'OPTIONS') {
+      countRequest(getRouteGroup(new URL(request.url).pathname), getResponseOutcome(response));
+      maybeFlushRequestCounters(env, ctx);
+    }
+
+    return response;
   },
 
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {

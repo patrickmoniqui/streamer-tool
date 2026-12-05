@@ -1,3 +1,5 @@
+import { reportOverlayIssue } from './analytics';
+
 export interface TwitchCheckInCommand {
   viewerName: string;
   locationQuery: string;
@@ -129,6 +131,7 @@ export function connectTwitchCheckInChat({
     attempt += 1;
     onStatus?.(`${reason} Reconnecting in ${Math.round(delayMs / 1000)}s…`);
     console.warn(`[globe chat] ${reason} Reconnecting in ${delayMs}ms.`);
+    reportOverlayIssue('chat-reconnect');
 
     reconnectTimeoutId = window.setTimeout(() => {
       reconnectTimeoutId = undefined;

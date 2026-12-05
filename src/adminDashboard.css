@@ -7,6 +7,9 @@
   --ops-grid: rgba(196, 219, 245, 0.09);
   --ops-series-1: #338ced;
   --ops-series-2: #e76624;
+  /* Errors chart adds slots 3 and 4; all four validated together on #0b1a2a. */
+  --ops-series-3: #00a888;
+  --ops-series-4: #d28e05;
   --ops-good: #0aac23;
   --ops-warning: #fbb315;
   --ops-critical: #dc3c3d;
@@ -769,6 +772,63 @@
   font-size: 0.78rem;
 }
 
+/* ---- Generic chart series (errors chart) ---- */
+.ops-legend-item.is-series-1 i,
+.ops-tooltip-row.is-series-1 i {
+  background: var(--ops-series-1);
+}
+
+.ops-legend-item.is-series-2 i,
+.ops-tooltip-row.is-series-2 i {
+  background: var(--ops-series-2);
+}
+
+.ops-legend-item.is-series-3 i,
+.ops-tooltip-row.is-series-3 i {
+  background: var(--ops-series-3);
+}
+
+.ops-legend-item.is-series-4 i,
+.ops-tooltip-row.is-series-4 i {
+  background: var(--ops-series-4);
+}
+
+.ops-line.is-series-1 { stroke: var(--ops-series-1); }
+.ops-line.is-series-2 { stroke: var(--ops-series-2); }
+.ops-line.is-series-3 { stroke: var(--ops-series-3); }
+.ops-line.is-series-4 { stroke: var(--ops-series-4); }
+.ops-dot.is-series-1 { fill: var(--ops-series-1); }
+.ops-dot.is-series-2 { fill: var(--ops-series-2); }
+.ops-dot.is-series-3 { fill: var(--ops-series-3); }
+.ops-dot.is-series-4 { fill: var(--ops-series-4); }
+
+/* ---- Errors section ---- */
+.ops-kpis.is-compact.is-six {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+.ops-kpi.is-alert {
+  border-color: rgba(251, 179, 21, 0.45);
+  box-shadow: inset 3px 0 0 var(--ops-warning);
+}
+
+.ops-kpi.is-alert .ops-kpi-label::before {
+  content: '! ';
+  color: var(--ops-warning);
+  font-weight: 800;
+}
+
+.ops-num-table td:not(:first-child),
+.ops-num-table th:not(:first-child) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.ops-num-table td.is-bad {
+  color: var(--ops-warning);
+  font-weight: 700;
+}
+
 /* ---- Responsive ---- */
 @media (max-width: 1100px) {
   .ops-health-grid {
@@ -782,6 +842,10 @@
   .ops-kpi.is-hero {
     grid-column: span 3;
   }
+
+  .ops-kpis.is-compact.is-six {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 760px) {
@@ -791,7 +855,8 @@
   }
 
   .ops-kpis,
-  .ops-kpis.is-compact {
+  .ops-kpis.is-compact,
+  .ops-kpis.is-compact.is-six {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 

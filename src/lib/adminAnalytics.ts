@@ -121,6 +121,51 @@ export interface HealthIncident {
   detail: string | null;
 }
 
+export interface OutcomeCounts {
+  requests: number;
+  ok: number;
+  client4xx: number;
+  rateLimited: number;
+  server5xx: number;
+  stale: number;
+  network: number;
+}
+
+export interface ErrorPoint {
+  t: number;
+  requests: number;
+  server5xx: number;
+  rateLimited: number;
+  client4xx: number;
+  stale: number;
+  overlayIssues: number;
+}
+
+export interface ErrorSummary {
+  recentWindowMs: number;
+  series: ErrorPoint[];
+  totals: OutcomeCounts;
+  recent: { worker: OutcomeCounts; upstream: OutcomeCounts; overlayIssues: number };
+  routes: Array<OutcomeCounts & { route: string }>;
+  upstream: Array<OutcomeCounts & { source: string }>;
+  issueKinds: Array<{ kind: string; overlay: string; count: number }>;
+  overlaysWithIssues: Array<{
+    channel: string | null;
+    overlay: string;
+    owner: string;
+    issue: string | null;
+    at: number;
+    count: number;
+  }>;
+}
+
+export interface CronState {
+  lastRunAt: number;
+  ok: boolean;
+  error: string | null;
+  durationMs: number;
+}
+
 export interface OpsDashboard {
   generatedAt: number;
   range: DashboardRange;
@@ -129,6 +174,8 @@ export interface OpsDashboard {
   live: LiveOverlaySummary;
   lastHeartbeatAt: number | null;
   lastSampleAt: number | null;
+  cron?: CronState | null;
+  errors?: ErrorSummary;
   concurrency: {
     series: ConcurrencyPoint[];
     peak: { overlays: number; owners: number; at: number } | null;
