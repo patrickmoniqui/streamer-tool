@@ -1,4 +1,4 @@
-import { handleDancefloor, handleSharedTwitch, sharedTwitchCors, type DancefloorEnv } from './dancefloor/api';
+import { handleDancefloor, handleSharedTwitch, sharedTwitchCors, sharedTwitchIdentity, type DancefloorEnv } from './dancefloor/api';
 export { DancefloorRoom } from './dancefloor/object';
 const NHL_API_BASE = 'https://api-web.nhle.com/v1';
 const ESPN_SOCCER_SCOREBOARD_URL =
@@ -12,6 +12,8 @@ const OAUTH_STATE_COOKIE_NAME = 'twitch_oauth_state';
 interface Env extends DancefloorEnv {
   ANALYTICS_DB?: D1Database;
   ANALYTICS_READ_TOKEN?: string;
+  // Comma-separated Twitch logins allowed to read analytics via "Connect with Twitch".
+  ADMIN_TWITCH_LOGINS?: string;
   SOCCER_SCOREBOARD_URL?: string;
   TWITCH_GATE_ENABLED?: string;
   TWITCH_ALLOWED_ORIGIN?: string;
@@ -1517,6 +1519,88 @@ interface LiveOverlaySummary {
   windowSeconds: number;
 }
 
+function getAdminTwitchLogins(env: Env): Set<string> {
+  return new Set(
+    (env.ADMIN_TWITCH_LOGINS ?? '')
+      .split(',')
+      .map((login) => login.trim().toLowerCase())
+      .filter(Boolean),
+  );
+}
+
+type AnalyticsAccess =
+  | { ok: true; via: 'token' | 'twitch'; login?: string }
+  | { ok: false; status: number; error: string };
+
+/**
+ * The analytics summary accepts either the ANALYTICS_READ_TOKEN secret or a
+ * browser Twitch token (from "Connect with Twitch") whose login is listed in
+ * ADMIN_TWITCH_LOGINS.
+ */
+async function getAnalyticsAccess(request: Request, env: Env): Promise<AnalyticsAccess> {
+  const bearer = getBearerToken(request);
+
+  if (!bearer) {
+    return { ok: false, status: 401, error: 'Connect with Twitch to view analytics.' };
+  }
+
+  const configuredReadToken = env.ANALYTICS_READ_TOKEN?.trim();
+
+  if (configuredReadToken && bearer === configuredReadToken) {
+    return { ok: true, via: 'token' };
+  }
+
+  const adminLogins = getAdminTwitchLogins(env);
+
+  if (!adminLogins.size) {
+    return {
+      ok: false,
+      status: configuredReadToken ? 401 : 503,
+      error: configuredReadToken ? 'Unauthorized.' : 'No admin Twitch accounts are configured.',
+    };
+  }
+
+  try {
+    const identity = await sharedTwitchIdentity(request, env);
+
+    if (!adminLogins.has(identity.login)) {
+      return {
+        ok: false,
+        status: 403,
+        error: `The Twitch account ${identity.login} is not an admin.`,
+      };
+    }
+
+    return { ok: true, via: 'twitch', login: identity.login };
+  } catch (error) {
+    const status = (error as { status?: number }).status ?? 401;
+    return {
+      ok: false,
+      status: status === 502 ? 502 : 401,
+      error: status === 502 ? 'Twitch is temporarily unavailable.' : 'Twitch sign-in expired. Please connect again.',
+    };
+  }
+}
+
+/** Tells the signed-in caller whether they can open the admin dashboard. */
+async function handleAnalyticsAccess(request: Request, env: Env): Promise<Response> {
+  const headers = buildAnalyticsCorsHeaders();
+  headers.set('Cache-Control', 'no-store');
+
+  if (request.method !== 'GET') {
+    return new Response('Method not allowed', { status: 405, headers });
+  }
+
+  const access = await getAnalyticsAccess(request, env);
+  return jsonResponse(
+    access.ok
+      ? { admin: true, login: access.login ?? null }
+      : { admin: false, error: access.error },
+    headers,
+    access.ok || access.status === 401 || access.status === 403 ? 200 : access.status,
+  );
+}
+
 async function fetchLiveOverlaySummary(db: D1Database): Promise<LiveOverlaySummary> {
   await ensureOverlayPresenceSchema(db);
   const cutoff = Date.now() - OVERLAY_PRESENCE_LIVE_MS;
@@ -1598,27 +1682,10 @@ async function handleAnalyticsSummary(
     );
   }
 
-  const configuredReadToken = env.ANALYTICS_READ_TOKEN?.trim();
+  const access = await getAnalyticsAccess(request, env);
 
-  if (!configuredReadToken) {
-    return jsonResponse(
-      {
-        enabled: true,
-        error: 'ANALYTICS_READ_TOKEN is not configured.',
-      },
-      headers,
-      503,
-    );
-  }
-
-  if (getBearerToken(request) !== configuredReadToken) {
-    return jsonResponse(
-      {
-        error: 'Unauthorized.',
-      },
-      headers,
-      401,
-    );
+  if (!access.ok) {
+    return jsonResponse({ error: access.error }, headers, access.status);
   }
 
   const url = new URL(request.url);
@@ -2952,6 +3019,10 @@ export default {
 
     if (url.pathname === '/api/analytics/events') {
       return handleAnalyticsEvent(request, env);
+    }
+
+    if (url.pathname === '/api/analytics/access') {
+      return handleAnalyticsAccess(request, env);
     }
 
     if (url.pathname === '/api/analytics/heartbeat') {

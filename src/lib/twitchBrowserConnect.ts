@@ -8,7 +8,7 @@ const EVENT_SCOPES = ['channel:read:redemptions', 'bits:read', 'channel:read:sub
 function popupRedirect(): string {
   if (import.meta.env.VITE_TWITCH_REDIRECT_URI?.trim()) return getTwitchConnectRedirectUrl();
   const url = new URL(window.location.href);
-  url.pathname = url.pathname.replace(/\/(?:globe|dancefloor)(?:\/.*)?$/, '/').replace(/index\.html$/, '').replace(/\/?$/, '/globe/');
+  url.pathname = url.pathname.replace(/\/(?:globe|dancefloor|admin)(?:\/.*)?$/, '/').replace(/index\.html$/, '').replace(/\/?$/, '/globe/');
   url.search = ''; url.hash = '';
   return url.toString();
 }

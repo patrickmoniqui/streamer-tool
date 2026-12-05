@@ -92,6 +92,32 @@ export function storeAdminToken(token: string): void {
   storage.setItem(ADMIN_TOKEN_STORAGE_KEY, normalizedToken);
 }
 
+/** Asks the Worker whether this Twitch token belongs to an admin account. */
+export async function checkAdminAccess(
+  twitchToken: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  try {
+    const response = await fetch(`${getApiBaseUrl()}/analytics/access`, {
+      headers: {
+        Authorization: `Bearer ${twitchToken.trim()}`,
+        Accept: 'application/json',
+      },
+      credentials: 'omit',
+      signal,
+    });
+
+    if (!response.ok) {
+      return false;
+    }
+
+    const body = (await response.json()) as { admin?: unknown };
+    return body.admin === true;
+  } catch {
+    return false;
+  }
+}
+
 export function getAnalyticsSummaryUrl(days: number): string {
   const url = new URL(`${getApiBaseUrl()}/analytics/summary`, window.location.origin);
   url.searchParams.set('days', String(days));
@@ -114,8 +140,13 @@ export async function fetchAnalyticsSummary(
   });
 
   if (!response.ok) {
-    if (response.status === 401) {
-      throw new Error('Unauthorized. Check the analytics read token.');
+    const serverError = await response
+      .json()
+      .then((body: { error?: unknown }) => (typeof body.error === 'string' ? body.error : null))
+      .catch(() => null);
+
+    if (response.status === 401 || response.status === 403) {
+      throw new Error(serverError ?? 'Unauthorized. Connect with an admin Twitch account.');
     }
 
     if (response.status === 503) {

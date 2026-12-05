@@ -7,3 +7,4 @@
 .shared-twitch .shared-twitch-disconnect { background: transparent; }
 .shared-twitch a { color: #d0b2ff; font: inherit; }
 .shared-twitch .shared-twitch-message { color: #bdb3cf; font-size: 12px; line-height: 1.6; margin: 9px 0 0; }
+.shared-twitch .shared-twitch-admin { display: inline-flex; align-items: center; background: #f5b63e; border-color: #f5b63e; color: #14110a; font-weight: 600; }

@@ -7,6 +7,12 @@ import {
   type AnalyticsBreakdownEntry,
   type AnalyticsSummary,
 } from '../lib/adminAnalytics';
+import { TwitchConnection } from '../components/TwitchConnection';
+import {
+  getBrowserTwitchIdentity,
+  getTwitchConnectToken,
+  subscribeBrowserTwitch,
+} from '../lib/twitchConnect';
 
 const DAY_WINDOW_OPTIONS = [7, 14, 30, 90];
 const LIVE_REFRESH_MS = 60_000;
@@ -111,6 +117,13 @@ function BreakdownTable({
 export function AdminPage() {
   const [tokenInput, setTokenInput] = useState(() => getStoredAdminToken());
   const [activeToken, setActiveToken] = useState(() => getStoredAdminToken());
+  const [twitchIdentity, setTwitchIdentity] = useState(getBrowserTwitchIdentity);
+  useEffect(
+    () => subscribeBrowserTwitch(() => setTwitchIdentity(getBrowserTwitchIdentity())),
+    [],
+  );
+  // A saved read token wins; otherwise use the "Connect with Twitch" token.
+  const credential = activeToken || (twitchIdentity ? getTwitchConnectToken() ?? '' : '');
   const [windowDays, setWindowDays] = useState(30);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [summary, setSummary] = useState<AnalyticsSummary | null>(null);
@@ -120,7 +133,7 @@ export function AdminPage() {
   const summaryUrl = getAnalyticsSummaryUrl(windowDays);
 
   useEffect(() => {
-    if (!activeToken) {
+    if (!credential) {
       setSummary(null);
       setError(null);
       setLoading(false);
@@ -131,7 +144,7 @@ export function AdminPage() {
     setLoading(true);
     setError(null);
 
-    void fetchAnalyticsSummary(activeToken, windowDays, controller.signal)
+    void fetchAnalyticsSummary(credential, windowDays, controller.signal)
       .then((nextSummary) => {
         setSummary(nextSummary);
         setLastUpdated(new Date().toLocaleString());
@@ -156,11 +169,11 @@ export function AdminPage() {
       });
 
     return () => controller.abort();
-  }, [activeToken, refreshNonce, windowDays]);
+  }, [credential, refreshNonce, windowDays]);
 
   // Keep the "Live now" numbers fresh while the dashboard is open.
   useEffect(() => {
-    if (!activeToken) {
+    if (!credential) {
       return;
     }
 
@@ -171,7 +184,7 @@ export function AdminPage() {
     }, LIVE_REFRESH_MS);
 
     return () => window.clearInterval(intervalId);
-  }, [activeToken]);
+  }, [credential]);
 
   function saveToken() {
     const normalizedToken = tokenInput.trim();
@@ -199,9 +212,8 @@ export function AdminPage() {
         <p className="eyebrow">Private Analytics</p>
         <h1>Admin dashboard</h1>
         <p className="header-copy admin-hero-copy">
-          This page reads the protected analytics summary from your Worker. The
-          bearer token stays in your browser and is never bundled into the public
-          app.
+          This page reads the protected analytics summary from your Worker.
+          Connect with an admin Twitch account to open it.
         </p>
       </section>
 
@@ -209,9 +221,13 @@ export function AdminPage() {
         <div className="admin-auth-panel">
           <div className="admin-section-heading">
             <p className="admin-section-kicker">Access</p>
-            <h2>Analytics token</h2>
+            <h2>Sign in</h2>
           </div>
 
+          <TwitchConnection />
+
+          <details className="admin-token-fallback">
+          <summary>Use a read token instead</summary>
           <div className="field">
             <span>Read token</span>
             <input
@@ -236,6 +252,7 @@ export function AdminPage() {
               Clear token
             </button>
           </div>
+          </details>
 
           <div className="field">
             <div className="field-header">
@@ -258,11 +275,13 @@ export function AdminPage() {
           <div className="admin-status-card">
             <p className="supporter-label">Status</p>
             <p className="supporter-status">
-              {activeToken
+              {credential
                 ? loading
                   ? 'Loading analytics from the Worker.'
-                  : 'Token loaded. Dashboard can query the summary endpoint.'
-                : 'No token loaded yet.'}
+                  : activeToken
+                    ? 'Using the saved read token.'
+                    : `Signed in with Twitch as ${twitchIdentity?.login ?? 'unknown'}.`
+                : 'Connect with Twitch to load analytics.'}
             </p>
             {lastUpdated ? (
               <p className="helper-text">Last updated: {lastUpdated}</p>
@@ -281,7 +300,7 @@ export function AdminPage() {
                 className="secondary-button"
                 type="button"
                 onClick={refreshSummary}
-                disabled={!activeToken || loading}
+                disabled={!credential || loading}
               >
                 Refresh
               </button>
@@ -651,9 +670,9 @@ export function AdminPage() {
                 <p className="admin-section-kicker">Summary</p>
                 <h2>Stats will appear here</h2>
               </div>
-              {!activeToken ? (
+              {!credential ? (
                 <p className="helper-text">
-                  Load your analytics token to query the protected Worker endpoint.
+                  Connect with Twitch (or load a read token) to query the protected Worker endpoint.
                 </p>
               ) : loading ? (
                 <p className="helper-text">

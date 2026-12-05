@@ -15,6 +15,9 @@ head_sampling_rate = 0.01
 [vars]
 TWITCH_GATE_ENABLED = "false"
 TWITCH_SESSION_TTL_SECONDS = "86400"
+# Twitch logins (comma-separated) that can open the admin dashboard with
+# "Connect with Twitch" instead of the ANALYTICS_READ_TOKEN secret.
+ADMIN_TWITCH_LOGINS = "djmoneykey"
 # Optional: match a frontend VITE_TWITCH_CLIENT_ID override.
 # TWITCH_CLIENT_ID = "your-twitch-client-id"
 

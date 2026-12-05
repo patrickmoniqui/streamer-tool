@@ -3420,3 +3420,14 @@ body.globe-transparent-shell {
     font-size: 2.25rem;
   }
 }
+
+.admin-token-fallback {
+  margin: 0 0 20px;
+}
+
+.admin-token-fallback > summary {
+  cursor: pointer;
+  margin-bottom: 14px;
+  color: var(--muted);
+  font-size: 13px;
+}

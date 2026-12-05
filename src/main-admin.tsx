@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { AdminPage } from './pages/AdminPage';
 import './styles.css';
+import './twitchConnection.css';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
