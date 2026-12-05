@@ -9,6 +9,12 @@ import {
 } from '../lib/adminAnalytics';
 
 const DAY_WINDOW_OPTIONS = [7, 14, 30, 90];
+const LIVE_REFRESH_MS = 60_000;
+const LIVE_OVERLAY_LABELS: Record<string, string> = {
+  'game-score': 'Game score',
+  globe: 'Globe',
+  scoreboard: 'Scoreboard',
+};
 
 function formatNumber(value: number): string {
   return new Intl.NumberFormat().format(value);
@@ -152,6 +158,21 @@ export function AdminPage() {
     return () => controller.abort();
   }, [activeToken, refreshNonce, windowDays]);
 
+  // Keep the "Live now" numbers fresh while the dashboard is open.
+  useEffect(() => {
+    if (!activeToken) {
+      return;
+    }
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        setRefreshNonce((currentValue) => currentValue + 1);
+      }
+    }, LIVE_REFRESH_MS);
+
+    return () => window.clearInterval(intervalId);
+  }, [activeToken]);
+
   function saveToken() {
     const normalizedToken = tokenInput.trim();
     storeAdminToken(normalizedToken);
@@ -288,6 +309,85 @@ export function AdminPage() {
                   </p>
                 </section>
               ) : null}
+
+              <section className="admin-group-panel is-live">
+                <div className="admin-section-heading">
+                  <p className="admin-section-kicker">Live</p>
+                  <h2>Live now</h2>
+                  <p className="admin-section-copy">
+                    Overlays open in OBS right now. Each one sends a heartbeat every
+                    minute, so this count is at most about{' '}
+                    {Math.round((summary.live?.windowSeconds ?? 150) / 60)} minutes
+                    behind. It refreshes every minute. One streamer can have
+                    several overlays open (for example the same overlay in two scenes).
+                  </p>
+                </div>
+
+                {summary.live ? (
+                  <>
+                    <div className="admin-totals-grid">
+                      <article className="admin-total-card">
+                        <p className="admin-total-label">Live overlays</p>
+                        <p className="admin-total-value">
+                          {formatNumber(summary.live.overlays)}
+                        </p>
+                      </article>
+                      <article className="admin-total-card">
+                        <p className="admin-total-label">Live streamers</p>
+                        <p className="admin-total-value">
+                          {formatNumber(summary.live.owners)}
+                        </p>
+                      </article>
+                      {(['game-score', 'globe', 'scoreboard'] as const).map((kind) => {
+                        const entry = summary.live?.byOverlay.find((row) => row.overlay === kind);
+                        return (
+                          <article className="admin-total-card" key={kind}>
+                            <p className="admin-total-label">{LIVE_OVERLAY_LABELS[kind]}</p>
+                            <p className="admin-total-value">
+                              {formatNumber(entry?.overlays ?? 0)}
+                            </p>
+                          </article>
+                        );
+                      })}
+                    </div>
+
+                    {summary.live.channels.length ? (
+                      <div className="admin-table-wrap">
+                        <table className="admin-table">
+                          <thead>
+                            <tr>
+                              <th>Channel</th>
+                              <th>Overlay</th>
+                              <th>Live since</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {summary.live.channels.map((entry) => (
+                              <tr key={`${entry.channel}|${entry.overlay}`}>
+                                <td>
+                                  <a
+                                    href={`https://www.twitch.tv/${entry.channel}`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                  >
+                                    {entry.channel}
+                                  </a>
+                                </td>
+                                <td>{LIVE_OVERLAY_LABELS[entry.overlay] ?? entry.overlay}</td>
+                                <td>{new Date(entry.since).toLocaleTimeString()}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : null}
+                  </>
+                ) : (
+                  <p className="helper-text">
+                    The live count isn&apos;t available. Deploy the latest Worker to turn it on.
+                  </p>
+                )}
+              </section>
 
               <section className="admin-group-panel is-overview">
                 <div className="admin-section-heading">

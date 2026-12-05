@@ -159,3 +159,70 @@ export async function trackAnalyticsEvent(
     // Analytics are intentionally best-effort and should never block the app.
   }
 }
+
+export type OverlayPresenceKind = 'game-score' | 'scoreboard' | 'globe';
+
+export interface OverlayHeartbeatOptions {
+  overlay: OverlayPresenceKind;
+  installId?: string | null;
+  channel?: string | null;
+  profileId?: string | null;
+}
+
+const OVERLAY_HEARTBEAT_INTERVAL_MS = 60_000;
+
+/**
+ * Reports this overlay instance as live every minute so the admin page can show
+ * concurrent overlays. Returns a cleanup function that stops the heartbeat and
+ * tells the worker the instance is gone.
+ */
+export function startOverlayHeartbeat(options: OverlayHeartbeatOptions): () => void {
+  const instanceId = createInstallId();
+  const url = `${getApiBaseUrl()}/analytics/heartbeat`;
+  const basePayload = {
+    instanceId,
+    overlay: options.overlay,
+    installId: options.installId?.trim() || null,
+    channel: options.channel?.trim().toLowerCase() || null,
+    profileId: options.profileId?.trim() || null,
+  };
+  let stopped = false;
+
+  const beat = () => {
+    void fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(basePayload),
+      keepalive: true,
+    }).catch(() => {
+      // Best-effort: a missed heartbeat only means a brief undercount.
+    });
+  };
+
+  const end = () => {
+    if (stopped) {
+      return;
+    }
+
+    stopped = true;
+    window.clearInterval(intervalId);
+    window.removeEventListener('pagehide', end);
+    const body = JSON.stringify({ ...basePayload, ended: true });
+
+    try {
+      if (navigator.sendBeacon?.(url, body)) {
+        return;
+      }
+    } catch {
+      // Fall through to fetch.
+    }
+
+    void fetch(url, { method: 'POST', body, keepalive: true }).catch(() => undefined);
+  };
+
+  beat();
+  const intervalId = window.setInterval(beat, OVERLAY_HEARTBEAT_INTERVAL_MS);
+  window.addEventListener('pagehide', end);
+
+  return end;
+}

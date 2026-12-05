@@ -45,9 +45,18 @@ export interface AnalyticsAudienceSummary {
   timezones: AnalyticsBreakdownEntry[];
 }
 
+export interface LiveOverlaySummary {
+  overlays: number;
+  owners: number;
+  byOverlay: Array<{ overlay: string; overlays: number; owners: number }>;
+  channels: Array<{ channel: string; overlay: string; since: number }>;
+  windowSeconds: number;
+}
+
 export interface AnalyticsSummary {
   audience: AnalyticsAudienceSummary;
   enabled: boolean;
+  live?: LiveOverlaySummary | null;
   windowDays: number;
   totals: AnalyticsTotals;
   daily: AnalyticsDailyEntry[];

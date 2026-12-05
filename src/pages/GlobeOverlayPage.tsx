@@ -17,6 +17,7 @@ import {
   type GlobeConfig,
 } from '../lib/globe';
 import { connectTwitchCheckInChat } from '../lib/twitchChat';
+import { getInstallIdFromSearch, startOverlayHeartbeat } from '../lib/analytics';
 import { FOCUS_ROTATION_MS, FOCUS_HOLD_MS, FOCUS_RESUME_MS, getGlobeFocusCameraDistance } from '../lib/globeAnimation';
 
 const GLOBE_RADIUS = 1;
@@ -1569,6 +1570,16 @@ export function GlobeOverlayPage() {
     const timeoutId = window.setTimeout(() => setShowChatOffline(true), CHAT_OFFLINE_GRACE_MS);
     return () => window.clearTimeout(timeoutId);
   }, [chatConnected, config.channel]);
+
+  useEffect(
+    () =>
+      startOverlayHeartbeat({
+        overlay: 'globe',
+        installId: getInstallIdFromSearch(window.location.search),
+        channel: config.channel,
+      }),
+    [config.channel],
+  );
 
   useEffect(() => {
     return connectTwitchCheckInChat({

@@ -3,6 +3,7 @@ import { SelectedScoreboardCard } from '../components/SelectedScoreboardCard';
 import {
   getAnalyticsInstallId,
   getInstallIdFromSearch,
+  startOverlayHeartbeat,
   trackAnalyticsEvent,
 } from '../lib/analytics';
 import { fetchPublicGameScoreProfile } from '../lib/gameScoreProfile';
@@ -38,6 +39,16 @@ export function OverlayPage() {
   useEffect(() => {
     void trackAnalyticsEvent('overlay_loaded', config, { installId });
   }, [config, installId]);
+
+  useEffect(
+    () =>
+      startOverlayHeartbeat({
+        overlay: window.location.pathname.includes('/game-score/') ? 'game-score' : 'scoreboard',
+        installId,
+        profileId,
+      }),
+    [installId, profileId],
+  );
 
   useEffect(() => {
     if (!profileId) {

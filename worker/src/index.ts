@@ -1366,6 +1366,213 @@ async function handleAnalyticsEvent(
   );
 }
 
+// ---------------------------------------------------------------------------
+// Overlay presence: live (concurrent) overlay instances via heartbeats.
+// ---------------------------------------------------------------------------
+
+const OVERLAY_PRESENCE_KINDS = new Set(['game-score', 'scoreboard', 'globe']);
+// Overlays heartbeat every 60s; a row is "live" if seen within this window.
+const OVERLAY_PRESENCE_LIVE_MS = 150_000;
+// Rows older than this are deleted opportunistically.
+const OVERLAY_PRESENCE_PRUNE_MS = 3_600_000;
+let overlayPresenceSchemaReady = false;
+
+async function ensureOverlayPresenceSchema(db: D1Database): Promise<void> {
+  if (overlayPresenceSchemaReady) {
+    return;
+  }
+
+  await db.batch([
+    db.prepare(`
+      CREATE TABLE IF NOT EXISTS overlay_presence (
+        instance_id TEXT PRIMARY KEY NOT NULL,
+        overlay TEXT NOT NULL,
+        owner_key TEXT NOT NULL,
+        channel TEXT,
+        install_id TEXT,
+        started_at INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL
+      )
+    `),
+    db.prepare(`
+      CREATE INDEX IF NOT EXISTS idx_overlay_presence_last_seen
+        ON overlay_presence(last_seen)
+    `),
+  ]);
+  overlayPresenceSchemaReady = true;
+}
+
+function getPresenceId(value: unknown, maxLength = 100): string | null {
+  if (typeof value !== 'string') {
+    return null;
+  }
+
+  const normalized = value.trim();
+
+  if (!normalized || normalized.length > maxLength || !/^[A-Za-z0-9_.:-]+$/.test(normalized)) {
+    return null;
+  }
+
+  return normalized;
+}
+
+async function handleOverlayHeartbeat(
+  request: Request,
+  env: Env,
+): Promise<Response> {
+  const headers = buildAnalyticsCorsHeaders();
+  const db = getAnalyticsDb(env);
+
+  if (request.method !== 'POST') {
+    return new Response('Method not allowed', { status: 405, headers });
+  }
+
+  if (!db) {
+    return jsonResponse({ enabled: false, stored: false }, headers, 202);
+  }
+
+  let payload: Record<string, unknown>;
+
+  try {
+    // sendBeacon posts text/plain, so parse the body manually.
+    const parsed: unknown = JSON.parse(await request.text());
+
+    if (!parsed || typeof parsed !== 'object') {
+      throw new Error('invalid');
+    }
+
+    payload = parsed as Record<string, unknown>;
+  } catch {
+    return jsonResponse({ error: 'Invalid heartbeat payload.' }, headers, 400);
+  }
+
+  const instanceId = getPresenceId(payload.instanceId);
+  const overlay = typeof payload.overlay === 'string' && OVERLAY_PRESENCE_KINDS.has(payload.overlay)
+    ? payload.overlay
+    : null;
+
+  if (!instanceId || !overlay) {
+    return jsonResponse({ error: 'Invalid heartbeat.' }, headers, 400);
+  }
+
+  const installId = getPresenceId(payload.installId);
+  const channelRaw = typeof payload.channel === 'string' ? payload.channel.trim().toLowerCase() : '';
+  const channel = /^[a-z0-9_]{1,25}$/.test(channelRaw) ? channelRaw : null;
+  const profileId = getPresenceId(payload.profileId);
+  const ownerKey = channel
+    ? `channel:${channel}`
+    : profileId
+      ? `profile:${profileId}`
+      : installId
+        ? `install:${installId}`
+        : `instance:${instanceId}`;
+  const now = Date.now();
+
+  try {
+    await ensureOverlayPresenceSchema(db);
+
+    if (payload.ended === true) {
+      await db
+        .prepare('DELETE FROM overlay_presence WHERE instance_id = ?')
+        .bind(instanceId)
+        .run();
+    } else {
+      await db
+        .prepare(
+          `
+            INSERT INTO overlay_presence (
+              instance_id, overlay, owner_key, channel, install_id, started_at, last_seen
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(instance_id) DO UPDATE SET
+              overlay = excluded.overlay,
+              owner_key = excluded.owner_key,
+              channel = excluded.channel,
+              install_id = excluded.install_id,
+              last_seen = excluded.last_seen
+          `,
+        )
+        .bind(instanceId, overlay, ownerKey, channel, installId, now, now)
+        .run();
+    }
+
+    // Prune stale rows roughly once every 50 heartbeats.
+    if (Math.random() < 0.02) {
+      await db
+        .prepare('DELETE FROM overlay_presence WHERE last_seen < ?')
+        .bind(now - OVERLAY_PRESENCE_PRUNE_MS)
+        .run();
+    }
+  } catch {
+    return jsonResponse({ error: 'Heartbeat failed.' }, headers, 500);
+  }
+
+  return jsonResponse({ enabled: true, stored: true }, headers, 202);
+}
+
+interface LiveOverlaySummary {
+  overlays: number;
+  owners: number;
+  byOverlay: Array<{ overlay: string; overlays: number; owners: number }>;
+  channels: Array<{ channel: string; overlay: string; since: number }>;
+  windowSeconds: number;
+}
+
+async function fetchLiveOverlaySummary(db: D1Database): Promise<LiveOverlaySummary> {
+  await ensureOverlayPresenceSchema(db);
+  const cutoff = Date.now() - OVERLAY_PRESENCE_LIVE_MS;
+  const [totals, byOverlay, channels] = await db.batch<Record<string, unknown>>([
+    db
+      .prepare(
+        `
+          SELECT COUNT(*) AS overlays, COUNT(DISTINCT owner_key) AS owners
+          FROM overlay_presence
+          WHERE last_seen >= ?
+        `,
+      )
+      .bind(cutoff),
+    db
+      .prepare(
+        `
+          SELECT overlay, COUNT(*) AS overlays, COUNT(DISTINCT owner_key) AS owners
+          FROM overlay_presence
+          WHERE last_seen >= ?
+          GROUP BY overlay
+          ORDER BY overlays DESC
+        `,
+      )
+      .bind(cutoff),
+    db
+      .prepare(
+        `
+          SELECT channel, overlay, MIN(started_at) AS since
+          FROM overlay_presence
+          WHERE last_seen >= ? AND channel IS NOT NULL
+          GROUP BY channel, overlay
+          ORDER BY since ASC
+          LIMIT 200
+        `,
+      )
+      .bind(cutoff),
+  ]);
+  const totalsRow = totals.results?.[0];
+
+  return {
+    overlays: getCount(totalsRow?.overlays),
+    owners: getCount(totalsRow?.owners),
+    byOverlay: (byOverlay.results ?? []).map((row) => ({
+      overlay: String(row.overlay),
+      overlays: getCount(row.overlays),
+      owners: getCount(row.owners),
+    })),
+    channels: (channels.results ?? []).map((row) => ({
+      channel: String(row.channel),
+      overlay: String(row.overlay),
+      since: getCount(row.since),
+    })),
+    windowSeconds: OVERLAY_PRESENCE_LIVE_MS / 1000,
+  };
+}
+
 async function handleAnalyticsSummary(
   request: Request,
   env: Env,
@@ -1559,10 +1766,19 @@ async function handleAnalyticsSummary(
       since,
     );
 
+    let live: LiveOverlaySummary | null = null;
+
+    try {
+      live = await fetchLiveOverlaySummary(analyticsDb);
+    } catch {
+      live = null;
+    }
+
     return jsonResponse(
       {
         enabled: true,
         windowDays,
+        live,
         totals: {
           overlayLoads: getCount(totals?.overlay_loads),
           overlayUsers: getCount(totals?.overlay_users),
@@ -2736,6 +2952,10 @@ export default {
 
     if (url.pathname === '/api/analytics/events') {
       return handleAnalyticsEvent(request, env);
+    }
+
+    if (url.pathname === '/api/analytics/heartbeat') {
+      return handleOverlayHeartbeat(request, env);
     }
 
     if (url.pathname === '/api/me/game-score-profile') {
