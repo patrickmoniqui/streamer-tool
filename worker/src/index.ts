@@ -1582,6 +1582,402 @@ async function getAnalyticsAccess(request: Request, env: Env): Promise<Analytics
   }
 }
 
+// ---------------------------------------------------------------------------
+// Ops dashboard: per-minute concurrency samples and periodic health checks,
+// written by the cron trigger (see [triggers] in wrangler.toml).
+// ---------------------------------------------------------------------------
+
+const CONCURRENCY_RETENTION_MS = 35 * 86_400_000;
+const HEALTH_RETENTION_MS = 14 * 86_400_000;
+const HEALTH_CHECK_EVERY_MINUTES = 5;
+const HEALTH_CHECK_TIMEOUT_MS = 8_000;
+let opsSchemaReady = false;
+
+async function ensureOpsSchema(db: D1Database): Promise<void> {
+  await ensureOverlayPresenceSchema(db);
+
+  if (opsSchemaReady) {
+    return;
+  }
+
+  await db.batch([
+    db.prepare(`
+      CREATE TABLE IF NOT EXISTS overlay_concurrency_samples (
+        overlay TEXT NOT NULL,
+        bucket INTEGER NOT NULL,
+        overlays INTEGER NOT NULL,
+        owners INTEGER NOT NULL,
+        PRIMARY KEY (overlay, bucket)
+      )
+    `),
+    db.prepare(`
+      CREATE TABLE IF NOT EXISTS health_checks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        check_name TEXT NOT NULL,
+        checked_at INTEGER NOT NULL,
+        ok INTEGER NOT NULL,
+        latency_ms INTEGER NOT NULL,
+        status_code INTEGER,
+        detail TEXT
+      )
+    `),
+    db.prepare(`
+      CREATE INDEX IF NOT EXISTS idx_health_checks_name_time
+        ON health_checks(check_name, checked_at)
+    `),
+  ]);
+  opsSchemaReady = true;
+}
+
+/** Saves how many overlays are live right now, one row per overlay kind plus 'all'. */
+async function recordConcurrencySample(db: D1Database, now: number): Promise<void> {
+  const bucket = Math.floor(now / 60_000) * 60_000;
+  const cutoff = now - OVERLAY_PRESENCE_LIVE_MS;
+  const [totals, perKind] = await db.batch<Record<string, unknown>>([
+    db
+      .prepare(
+        'SELECT COUNT(*) AS overlays, COUNT(DISTINCT owner_key) AS owners FROM overlay_presence WHERE last_seen >= ?',
+      )
+      .bind(cutoff),
+    db
+      .prepare(
+        `
+          SELECT overlay, COUNT(*) AS overlays, COUNT(DISTINCT owner_key) AS owners
+          FROM overlay_presence
+          WHERE last_seen >= ?
+          GROUP BY overlay
+        `,
+      )
+      .bind(cutoff),
+  ]);
+  const byKind = new Map(
+    (perKind.results ?? []).map((row) => [String(row.overlay), row]),
+  );
+  const rows: Array<[string, number, number]> = [
+    ['all', getCount(totals.results?.[0]?.overlays), getCount(totals.results?.[0]?.owners)],
+    ...[...OVERLAY_PRESENCE_KINDS].map((kind): [string, number, number] => [
+      kind,
+      getCount(byKind.get(kind)?.overlays),
+      getCount(byKind.get(kind)?.owners),
+    ]),
+  ];
+
+  await db.batch(
+    rows.map(([overlay, overlays, owners]) =>
+      db
+        .prepare(
+          'INSERT OR REPLACE INTO overlay_concurrency_samples (overlay, bucket, overlays, owners) VALUES (?, ?, ?, ?)',
+        )
+        .bind(overlay, bucket, overlays, owners),
+    ),
+  );
+}
+
+interface HealthProbeResult {
+  ok: boolean;
+  statusCode?: number;
+  detail?: string;
+}
+
+async function probeUrl(
+  url: string,
+  isHealthy: (status: number) => boolean = (status) => status >= 200 && status < 300,
+): Promise<HealthProbeResult> {
+  const response = await fetch(url, {
+    headers: { Accept: 'application/json', 'User-Agent': 'stream-tools-health-check' },
+    signal: AbortSignal.timeout(HEALTH_CHECK_TIMEOUT_MS),
+  });
+  await response.body?.cancel();
+  const ok = isHealthy(response.status);
+  return { ok, statusCode: response.status, detail: ok ? undefined : `HTTP ${response.status}` };
+}
+
+/** Runs every health probe, stores the results, and returns them. */
+async function runHealthChecks(env: Env, db: D1Database, now: number) {
+  const probes: Array<[string, () => Promise<HealthProbeResult>]> = [
+    [
+      'database',
+      async () => {
+        await db.prepare('SELECT 1').first();
+        return { ok: true };
+      },
+    ],
+    ['nhl', () => probeUrl(`${NHL_API_BASE}/score/now`)],
+    ['soccer', () => probeUrl(env.SOCCER_SCOREBOARD_URL?.trim() || ESPN_SOCCER_SCOREBOARD_URL)],
+    // Without a token Twitch answers 401: that still proves it is reachable.
+    ['twitch', () => probeUrl(TWITCH_VALIDATE_URL, (status) => status < 500)],
+  ];
+
+  const results = await Promise.all(
+    probes.map(async ([name, probe]) => {
+      const startedAt = Date.now();
+      let result: HealthProbeResult;
+
+      try {
+        result = await probe();
+      } catch (error) {
+        const timedOut = error instanceof Error && error.name === 'TimeoutError';
+        result = { ok: false, detail: timedOut ? 'Timed out' : 'Unreachable' };
+      }
+
+      return { name, latencyMs: Date.now() - startedAt, ...result };
+    }),
+  );
+
+  await db.batch(
+    results.map((result) =>
+      db
+        .prepare(
+          'INSERT INTO health_checks (check_name, checked_at, ok, latency_ms, status_code, detail) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .bind(
+          result.name,
+          now,
+          result.ok ? 1 : 0,
+          result.latencyMs,
+          result.statusCode ?? null,
+          result.detail ?? null,
+        ),
+    ),
+  );
+
+  return results;
+}
+
+async function pruneOpsData(db: D1Database, now: number): Promise<void> {
+  await db.batch([
+    db.prepare('DELETE FROM overlay_presence WHERE last_seen < ?').bind(now - OVERLAY_PRESENCE_PRUNE_MS),
+    db
+      .prepare('DELETE FROM overlay_concurrency_samples WHERE bucket < ?')
+      .bind(now - CONCURRENCY_RETENTION_MS),
+    db.prepare('DELETE FROM health_checks WHERE checked_at < ?').bind(now - HEALTH_RETENTION_MS),
+  ]);
+}
+
+async function runOpsCron(env: Env, scheduledTime: number): Promise<void> {
+  const db = getAnalyticsDb(env);
+
+  if (!db) {
+    return;
+  }
+
+  await ensureOpsSchema(db);
+  const minute = new Date(scheduledTime).getUTCMinutes();
+  const tasks: Array<Promise<unknown>> = [recordConcurrencySample(db, scheduledTime)];
+
+  if (minute % HEALTH_CHECK_EVERY_MINUTES === 0) {
+    tasks.push(runHealthChecks(env, db, scheduledTime));
+  }
+
+  if (minute === 7) {
+    tasks.push(pruneOpsData(db, scheduledTime));
+  }
+
+  await Promise.all(tasks);
+}
+
+const DASHBOARD_RANGES: Record<string, { rangeMs: number; bucketMs: number }> = {
+  '1h': { rangeMs: 3_600_000, bucketMs: 60_000 },
+  '24h': { rangeMs: 86_400_000, bucketMs: 5 * 60_000 },
+  '7d': { rangeMs: 7 * 86_400_000, bucketMs: 3_600_000 },
+  '30d': { rangeMs: 30 * 86_400_000, bucketMs: 6 * 3_600_000 },
+};
+
+async function handleAnalyticsDashboard(request: Request, env: Env): Promise<Response> {
+  const headers = buildAnalyticsCorsHeaders();
+  headers.set('Cache-Control', 'no-store');
+  const db = getAnalyticsDb(env);
+
+  if (request.method !== 'GET' && request.method !== 'POST') {
+    return new Response('Method not allowed', { status: 405, headers });
+  }
+
+  const access = await getAnalyticsAccess(request, env);
+
+  if (!access.ok) {
+    return jsonResponse({ error: access.error }, headers, access.status);
+  }
+
+  if (!db) {
+    return jsonResponse({ error: 'Analytics storage is not configured.' }, headers, 503);
+  }
+
+  const url = new URL(request.url);
+  const range = DASHBOARD_RANGES[url.searchParams.get('range') ?? ''] ? url.searchParams.get('range')! : '24h';
+  const { rangeMs, bucketMs } = DASHBOARD_RANGES[range];
+  const now = Date.now();
+  const since = now - rangeMs;
+  const healthSince = now - Math.min(rangeMs, HEALTH_RETENTION_MS);
+
+  try {
+    await ensureOpsSchema(db);
+
+    // POST = "Run checks now": take a fresh sample and probe everything first.
+    if (request.method === 'POST') {
+      await Promise.all([recordConcurrencySample(db, now), runHealthChecks(env, db, now)]);
+    }
+
+    const [series, peakRow, averages, byOverlay, lastSample, lastHeartbeat, healthTotals, latest, recent, incidents] =
+      await db.batch<Record<string, unknown>>([
+        db
+          .prepare(
+            `
+              SELECT (CAST(bucket AS INTEGER) / CAST(?1 AS INTEGER)) * CAST(?1 AS INTEGER) AS t,
+                MAX(overlays) AS overlays, MAX(owners) AS owners
+              FROM overlay_concurrency_samples
+              WHERE overlay = 'all' AND bucket >= ?2
+              GROUP BY t
+              ORDER BY t
+            `,
+          )
+          .bind(bucketMs, since),
+        db
+          .prepare(
+            `
+              SELECT bucket, overlays, owners FROM overlay_concurrency_samples
+              WHERE overlay = 'all' AND bucket >= ?
+              ORDER BY overlays DESC, bucket DESC
+              LIMIT 1
+            `,
+          )
+          .bind(since),
+        db
+          .prepare(
+            `
+              SELECT AVG(overlays) AS avg_overlays, MAX(owners) AS peak_owners, COUNT(*) AS samples
+              FROM overlay_concurrency_samples
+              WHERE overlay = 'all' AND bucket >= ?
+            `,
+          )
+          .bind(since),
+        db
+          .prepare(
+            `
+              SELECT overlay, MAX(overlays) AS peak_overlays, MAX(owners) AS peak_owners
+              FROM overlay_concurrency_samples
+              WHERE overlay != 'all' AND bucket >= ?
+              GROUP BY overlay
+            `,
+          )
+          .bind(since),
+        db.prepare(
+          "SELECT MAX(bucket) AS last_sample FROM overlay_concurrency_samples WHERE overlay = 'all'",
+        ),
+        db.prepare('SELECT MAX(last_seen) AS last_seen FROM overlay_presence'),
+        db
+          .prepare(
+            `
+              SELECT check_name, COUNT(*) AS total, SUM(ok) AS ok_count, AVG(latency_ms) AS avg_latency
+              FROM health_checks
+              WHERE checked_at >= ?
+              GROUP BY check_name
+            `,
+          )
+          .bind(healthSince),
+        db.prepare(`
+          SELECT h.check_name, h.checked_at, h.ok, h.latency_ms, h.status_code, h.detail
+          FROM health_checks h
+          JOIN (
+            SELECT check_name, MAX(checked_at) AS latest FROM health_checks GROUP BY check_name
+          ) x ON x.check_name = h.check_name AND x.latest = h.checked_at
+        `),
+        db.prepare(`
+          SELECT check_name, checked_at, ok, latency_ms FROM (
+            SELECT check_name, checked_at, ok, latency_ms,
+              ROW_NUMBER() OVER (PARTITION BY check_name ORDER BY checked_at DESC) AS rn
+            FROM health_checks
+          ) WHERE rn <= 48
+          ORDER BY checked_at ASC
+        `),
+        db
+          .prepare(
+            `
+              SELECT check_name, checked_at, latency_ms, status_code, detail
+              FROM health_checks
+              WHERE ok = 0 AND checked_at >= ?
+              ORDER BY checked_at DESC
+              LIMIT 20
+            `,
+          )
+          .bind(healthSince),
+      ]);
+    const live = await fetchLiveOverlaySummary(db);
+    const totalsByCheck = new Map((healthTotals.results ?? []).map((row) => [String(row.check_name), row]));
+    const recentByCheck = new Map<string, Array<{ t: number; ok: boolean; latencyMs: number }>>();
+
+    for (const row of recent.results ?? []) {
+      const name = String(row.check_name);
+      const list = recentByCheck.get(name) ?? [];
+      list.push({ t: getCount(row.checked_at), ok: getCount(row.ok) === 1, latencyMs: getCount(row.latency_ms) });
+      recentByCheck.set(name, list);
+    }
+
+    const peak = peakRow.results?.[0];
+    const avg = averages.results?.[0];
+
+    return jsonResponse(
+      {
+        generatedAt: now,
+        range,
+        rangeMs,
+        bucketMs,
+        live,
+        lastHeartbeatAt: getCount(lastHeartbeat.results?.[0]?.last_seen) || null,
+        lastSampleAt: getCount(lastSample.results?.[0]?.last_sample) || null,
+        concurrency: {
+          series: (series.results ?? []).map((row) => ({
+            t: getCount(row.t),
+            overlays: getCount(row.overlays),
+            owners: getCount(row.owners),
+          })),
+          peak: peak
+            ? { overlays: getCount(peak.overlays), owners: getCount(peak.owners), at: getCount(peak.bucket) }
+            : null,
+          peakOwners: getCount(avg?.peak_owners),
+          averageOverlays: Math.round(getCount(avg?.avg_overlays) * 10) / 10,
+          samples: getCount(avg?.samples),
+          byOverlay: (byOverlay.results ?? []).map((row) => ({
+            overlay: String(row.overlay),
+            peakOverlays: getCount(row.peak_overlays),
+            peakOwners: getCount(row.peak_owners),
+          })),
+        },
+        health: {
+          intervalMinutes: HEALTH_CHECK_EVERY_MINUTES,
+          windowMs: now - healthSince,
+          checks: (latest.results ?? []).map((row) => {
+            const name = String(row.check_name);
+            const totals = totalsByCheck.get(name);
+            const total = getCount(totals?.total);
+            return {
+              name,
+              ok: getCount(row.ok) === 1,
+              checkedAt: getCount(row.checked_at),
+              latencyMs: getCount(row.latency_ms),
+              statusCode: row.status_code == null ? null : getCount(row.status_code),
+              detail: typeof row.detail === 'string' ? row.detail : null,
+              uptime: total ? getCount(totals?.ok_count) / total : null,
+              checks: total,
+              avgLatencyMs: Math.round(getCount(totals?.avg_latency)),
+              recent: recentByCheck.get(name) ?? [],
+            };
+          }),
+          incidents: (incidents.results ?? []).map((row) => ({
+            name: String(row.check_name),
+            at: getCount(row.checked_at),
+            latencyMs: getCount(row.latency_ms),
+            statusCode: row.status_code == null ? null : getCount(row.status_code),
+            detail: typeof row.detail === 'string' ? row.detail : null,
+          })),
+        },
+      },
+      headers,
+    );
+  } catch {
+    return jsonResponse({ error: 'Dashboard query failed.' }, headers, 500);
+  }
+}
+
 /** Tells the signed-in caller whether they can open the admin dashboard. */
 async function handleAnalyticsAccess(request: Request, env: Env): Promise<Response> {
   const headers = buildAnalyticsCorsHeaders();
@@ -3021,6 +3417,10 @@ export default {
       return handleAnalyticsEvent(request, env);
     }
 
+    if (url.pathname === '/api/analytics/dashboard') {
+      return handleAnalyticsDashboard(request, env);
+    }
+
     if (url.pathname === '/api/analytics/access') {
       return handleAnalyticsAccess(request, env);
     }
@@ -3057,5 +3457,9 @@ export default {
     }
 
     return proxyRequest(request, env);
+  },
+
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(runOpsCron(env, controller.scheduledTime));
   },
 };

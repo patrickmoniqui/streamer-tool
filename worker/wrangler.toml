@@ -12,6 +12,10 @@ head_sampling_rate = 0.01
  database_name = "nhl-live-feed-analytics"
  database_id = "c1bb52a8-00d8-4d2d-8279-45de6329da2c"
 
+# Every minute: record live overlay concurrency; every 5 minutes: health checks.
+[triggers]
+crons = ["* * * * *"]
+
 [vars]
 TWITCH_GATE_ENABLED = "false"
 TWITCH_SESSION_TTL_SECONDS = "86400"

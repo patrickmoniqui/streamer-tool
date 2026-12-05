@@ -1,116 +1,163 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   fetchAnalyticsSummary,
-  getAnalyticsSummaryUrl,
+  fetchOpsDashboard,
   getStoredAdminToken,
   storeAdminToken,
   type AnalyticsBreakdownEntry,
   type AnalyticsSummary,
+  type DashboardRange,
+  type HealthCheckSummary,
+  type OpsDashboard,
 } from '../lib/adminAnalytics';
 import { TwitchConnection } from '../components/TwitchConnection';
+import { ConcurrencyChart, formatBucket } from '../components/admin/ConcurrencyChart';
 import {
   getBrowserTwitchIdentity,
   getTwitchConnectToken,
   subscribeBrowserTwitch,
 } from '../lib/twitchConnect';
 
-const DAY_WINDOW_OPTIONS = [7, 14, 30, 90];
-const LIVE_REFRESH_MS = 60_000;
-const LIVE_OVERLAY_LABELS: Record<string, string> = {
+const RANGES: DashboardRange[] = ['1h', '24h', '7d', '30d'];
+const RANGE_LABELS: Record<DashboardRange, string> = {
+  '1h': 'Last hour',
+  '24h': 'Last 24 hours',
+  '7d': 'Last 7 days',
+  '30d': 'Last 30 days',
+};
+const RANGE_TO_DAYS: Record<DashboardRange, number> = { '1h': 1, '24h': 1, '7d': 7, '30d': 30 };
+const DASHBOARD_REFRESH_MS = 30_000;
+const SUMMARY_REFRESH_MS = 5 * 60_000;
+const CRON_STALE_MS = 3 * 60_000;
+
+const OVERLAY_LABELS: Record<string, string> = {
   'game-score': 'Game score',
   globe: 'Globe',
   scoreboard: 'Scoreboard',
+};
+const OVERLAY_ORDER = ['game-score', 'globe', 'scoreboard'];
+
+const CHECK_LABELS: Record<string, { label: string; description: string }> = {
+  api: { label: 'Worker API', description: 'Round trip from this browser to the Worker' },
+  database: { label: 'Database (D1)', description: 'Analytics, profiles and presence storage' },
+  nhl: { label: 'NHL feed', description: 'api-web.nhle.com scores used by game score' },
+  soccer: { label: 'Soccer feed', description: 'ESPN scoreboard used for soccer' },
+  twitch: { label: 'Twitch', description: 'Twitch sign-in and identity service' },
+};
+const CHECK_ORDER = ['database', 'nhl', 'soccer', 'twitch'];
+
+type Status = 'good' | 'warning' | 'critical' | 'unknown';
+
+const STATUS_TEXT: Record<Status, string> = {
+  good: 'Operational',
+  warning: 'Degraded',
+  critical: 'Down',
+  unknown: 'No data',
 };
 
 function formatNumber(value: number): string {
   return new Intl.NumberFormat().format(value);
 }
 
-function hasTrackedEvents(summary: AnalyticsSummary): boolean {
+function formatAge(timestamp: number | null, now: number): string {
+  if (!timestamp) return 'never';
+  const seconds = Math.max(0, Math.round((now - timestamp) / 1000));
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `${hours} h ago`;
+  return `${Math.round(hours / 24)} days ago`;
+}
+
+function formatUptime(uptime: number | null): string {
+  if (uptime === null) return '—';
+  if (uptime === 1) return '100%';
+  return `${(Math.floor(uptime * 1000) / 10).toFixed(1)}%`;
+}
+
+function StatusIcon({ status }: { status: Status }) {
+  // Shape + label carry the state; color only reinforces it.
+  const glyph = { good: '✓', warning: '!', critical: '✕', unknown: '?' }[status];
   return (
-    summary.totals.uniqueUsers > 0 ||
-    summary.totals.settingsViews > 0 ||
-    summary.totals.overlayLinkCopies > 0 ||
-    summary.totals.overlayLoads > 0
+    <span className={`ops-status-icon is-${status}`} aria-hidden="true">
+      {glyph}
+    </span>
   );
 }
 
+function StatusBadge({ status, label }: { status: Status; label?: string }) {
+  return (
+    <span className={`ops-status-badge is-${status}`}>
+      <StatusIcon status={status} />
+      {label ?? STATUS_TEXT[status]}
+    </span>
+  );
+}
+
+function checkStatus(check: HealthCheckSummary, now: number, intervalMinutes: number): Status {
+  if (now - check.checkedAt > intervalMinutes * 3 * 60_000) return 'unknown';
+  if (!check.ok) return 'critical';
+  if (check.uptime !== null && check.uptime < 0.99) return 'warning';
+  return 'good';
+}
+
 function formatBreakdownLabel(groupKey: string, rawValue: string): string {
-  if (groupKey === 'playoffsOnly') {
-    return rawValue === '1' ? 'Playoffs only' : 'All games';
-  }
-
-  if (groupKey === 'showClock') {
-    return rawValue === '1' ? 'Clock on' : 'Clock off';
-  }
-
-  if (groupKey === 'refreshSeconds') {
-    return `${rawValue}s`;
-  }
-
-  if (groupKey === 'teamCount') {
-    return rawValue === '0' ? 'Auto schedule' : `${rawValue} teams`;
-  }
-
-  if (groupKey === 'teams') {
-    return rawValue === 'AUTO' ? 'Auto schedule' : rawValue;
-  }
-
-  if (groupKey === 'paths') {
-    return rawValue === '/game-score/' ? '/game-score/' : rawValue;
-  }
-
+  if (groupKey === 'playoffsOnly') return rawValue === '1' ? 'Playoffs only' : 'All games';
+  if (groupKey === 'showClock') return rawValue === '1' ? 'Clock on' : 'Clock off';
+  if (groupKey === 'refreshSeconds') return `${rawValue}s`;
+  if (groupKey === 'teamCount') return rawValue === '0' ? 'Auto schedule' : `${rawValue} teams`;
+  if (groupKey === 'teams') return rawValue === 'AUTO' ? 'Auto schedule' : rawValue;
   return rawValue;
 }
 
-function BreakdownTable({
-  entries,
-  emptyLabel,
-  groupKey,
-  kicker,
-  tone = 'settings',
+function BreakdownList({
   title,
+  groupKey,
+  entries,
 }: {
-  entries: AnalyticsBreakdownEntry[];
-  emptyLabel: string;
-  groupKey: string;
-  kicker: string;
-  tone?: 'audience' | 'settings';
   title: string;
+  groupKey: string;
+  entries: AnalyticsBreakdownEntry[];
 }) {
+  const max = Math.max(1, ...entries.map((entry) => entry.count));
   return (
-    <section
-      className={`admin-breakdown-card ${
-        tone === 'audience' ? 'is-audience' : 'is-settings'
-      }`}
-    >
-      <div className="admin-section-heading">
-        <p className="admin-section-kicker">{kicker}</p>
-        <h3>{title}</h3>
-      </div>
+    <section className="ops-breakdown">
+      <h4>{title}</h4>
       {entries.length ? (
-        <div className="admin-table-wrap">
-          <table className="admin-table">
-            <thead>
-              <tr>
-                <th>Value</th>
-                <th>Installs</th>
-              </tr>
-            </thead>
-            <tbody>
-              {entries.map((entry) => (
-                <tr key={`${groupKey}-${entry.value}`}>
-                  <td>{formatBreakdownLabel(groupKey, entry.value)}</td>
-                  <td>{formatNumber(entry.count)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <ul>
+          {entries.slice(0, 8).map((entry) => (
+            <li key={entry.value}>
+              <span className="ops-breakdown-label">{formatBreakdownLabel(groupKey, entry.value)}</span>
+              <span className="ops-breakdown-bar">
+                <i style={{ width: `${(entry.count / max) * 100}%` }} />
+              </span>
+              <span className="ops-breakdown-value">{formatNumber(entry.count)}</span>
+            </li>
+          ))}
+        </ul>
       ) : (
-        <p className="helper-text">{emptyLabel}</p>
+        <p className="ops-muted">No data yet.</p>
       )}
     </section>
+  );
+}
+
+function HealthStrip({ recent }: { recent: HealthCheckSummary['recent'] }) {
+  const cells = recent.slice(-48);
+  return (
+    <div className="ops-strip" role="img" aria-label={`Last ${cells.length} checks: ${cells.filter((cell) => !cell.ok).length} failed`}>
+      {Array.from({ length: 48 - cells.length }, (_, index) => (
+        <i key={`empty-${index}`} className="is-empty" />
+      ))}
+      {cells.map((cell) => (
+        <i
+          key={cell.t}
+          className={cell.ok ? 'is-good' : 'is-critical'}
+          title={`${new Date(cell.t).toLocaleString()} · ${cell.ok ? 'OK' : 'Failed'} · ${cell.latencyMs} ms`}
+        />
+      ))}
+    </div>
   );
 }
 
@@ -124,580 +171,595 @@ export function AdminPage() {
   );
   // A saved read token wins; otherwise use the "Connect with Twitch" token.
   const credential = activeToken || (twitchIdentity ? getTwitchConnectToken() ?? '' : '');
-  const [windowDays, setWindowDays] = useState(30);
-  const [refreshNonce, setRefreshNonce] = useState(0);
+
+  const [range, setRange] = useState<DashboardRange>('24h');
+  const [dashboard, setDashboard] = useState<OpsDashboard | null>(null);
   const [summary, setSummary] = useState<AnalyticsSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [lastUpdated, setLastUpdated] = useState<string | null>(null);
-  const summaryUrl = getAnalyticsSummaryUrl(windowDays);
+  const [runningChecks, setRunningChecks] = useState(false);
+  const [apiLatencyMs, setApiLatencyMs] = useState<number | null>(null);
+  const [apiOk, setApiOk] = useState<boolean | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const requestId = useRef(0);
+
+  const loadDashboard = useCallback(
+    async (options: { runChecks?: boolean } = {}) => {
+      if (!credential) return;
+      const id = ++requestId.current;
+      setLoading(true);
+      const startedAt = performance.now();
+      try {
+        const next = await fetchOpsDashboard(credential, range, options);
+        if (id !== requestId.current) return;
+        setDashboard(next);
+        setApiLatencyMs(Math.round(performance.now() - startedAt));
+        setApiOk(true);
+        setError(null);
+      } catch (loadError) {
+        if (id !== requestId.current) return;
+        const status = (loadError as { status?: number }).status;
+        setApiOk(status === 401 || status === 403 ? true : false);
+        setError(loadError instanceof Error ? loadError.message : 'Unable to load the dashboard.');
+        if (status === 401 || status === 403) setDashboard(null);
+      } finally {
+        if (id === requestId.current) setLoading(false);
+      }
+    },
+    [credential, range],
+  );
+
+  useEffect(() => {
+    if (!credential) {
+      setDashboard(null);
+      setError(null);
+      return;
+    }
+    void loadDashboard();
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadDashboard();
+    }, DASHBOARD_REFRESH_MS);
+    return () => window.clearInterval(intervalId);
+  }, [credential, loadDashboard]);
 
   useEffect(() => {
     if (!credential) {
       setSummary(null);
-      setError(null);
-      setLoading(false);
       return;
     }
-
     const controller = new AbortController();
-    setLoading(true);
-    setError(null);
-
-    void fetchAnalyticsSummary(credential, windowDays, controller.signal)
-      .then((nextSummary) => {
-        setSummary(nextSummary);
-        setLastUpdated(new Date().toLocaleString());
-        setError(null);
-      })
-      .catch((fetchError) => {
-        if (controller.signal.aborted) {
-          return;
-        }
-
-        setSummary(null);
-        setError(
-          fetchError instanceof Error
-            ? fetchError.message
-            : 'Unable to load analytics.',
-        );
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setLoading(false);
-        }
-      });
-
-    return () => controller.abort();
-  }, [credential, refreshNonce, windowDays]);
-
-  // Keep the "Live now" numbers fresh while the dashboard is open.
-  useEffect(() => {
-    if (!credential) {
-      return;
-    }
-
+    const load = () =>
+      fetchAnalyticsSummary(credential, RANGE_TO_DAYS[range], controller.signal)
+        .then(setSummary)
+        .catch(() => undefined);
+    void load();
     const intervalId = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        setRefreshNonce((currentValue) => currentValue + 1);
-      }
-    }, LIVE_REFRESH_MS);
+      if (document.visibilityState === 'visible') void load();
+    }, SUMMARY_REFRESH_MS);
+    return () => {
+      controller.abort();
+      window.clearInterval(intervalId);
+    };
+  }, [credential, range]);
 
+  // Keeps the "x seconds ago" labels moving between refreshes.
+  useEffect(() => {
+    const intervalId = window.setInterval(() => setNow(Date.now()), 5_000);
     return () => window.clearInterval(intervalId);
-  }, [credential]);
+  }, []);
+
+  async function runChecksNow() {
+    setRunningChecks(true);
+    await loadDashboard({ runChecks: true });
+    setRunningChecks(false);
+  }
 
   function saveToken() {
     const normalizedToken = tokenInput.trim();
     storeAdminToken(normalizedToken);
     setActiveToken(normalizedToken);
-    setRefreshNonce((currentValue) => currentValue + 1);
   }
 
   function clearToken() {
     storeAdminToken('');
     setTokenInput('');
     setActiveToken('');
-    setSummary(null);
-    setError(null);
-    setLastUpdated(null);
   }
 
-  function refreshSummary() {
-    setRefreshNonce((currentValue) => currentValue + 1);
-  }
-
-  return (
-    <main className="admin-page">
-      <section className="admin-hero">
-        <p className="eyebrow">Private Analytics</p>
-        <h1>Admin dashboard</h1>
-        <p className="header-copy admin-hero-copy">
-          This page reads the protected analytics summary from your Worker.
-          Connect with an admin Twitch account to open it.
-        </p>
-      </section>
-
-      <section className="admin-shell">
-        <div className="admin-auth-panel">
-          <div className="admin-section-heading">
-            <p className="admin-section-kicker">Access</p>
-            <h2>Sign in</h2>
-          </div>
-
+  // ---- Not signed in -------------------------------------------------------
+  if (!credential) {
+    return (
+      <main className="ops-page">
+        <section className="ops-signin">
+          <p className="eyebrow">Stream tools · Ops</p>
+          <h1>Admin dashboard</h1>
+          <p className="ops-muted">
+            Live overlay concurrency and service health. Connect with an admin Twitch account to open it.
+          </p>
           <TwitchConnection />
-
           <details className="admin-token-fallback">
-          <summary>Use a read token instead</summary>
-          <div className="field">
-            <span>Read token</span>
-            <input
-              className="admin-input"
-              type="password"
-              value={tokenInput}
-              onChange={(event) => setTokenInput(event.target.value)}
-              placeholder="Paste ANALYTICS_READ_TOKEN"
-              autoComplete="current-password"
-            />
-            <p className="field-hint">
-              Stored only in this browser so you can reopen the dashboard without
-              typing it each time.
-            </p>
-          </div>
-
-          <div className="admin-toolbar">
-            <button className="primary-button" type="button" onClick={saveToken}>
-              Save token
-            </button>
-            <button className="secondary-button" type="button" onClick={clearToken}>
-              Clear token
-            </button>
-          </div>
-          </details>
-
-          <div className="field">
-            <div className="field-header">
-              <span>Window</span>
-              <span className="field-value">{windowDays} days</span>
+            <summary>Use a read token instead</summary>
+            <div className="field">
+              <span>Read token</span>
+              <input
+                className="admin-input"
+                type="password"
+                value={tokenInput}
+                onChange={(event) => setTokenInput(event.target.value)}
+                placeholder="Paste ANALYTICS_READ_TOKEN"
+                autoComplete="current-password"
+              />
             </div>
-            <select
-              value={windowDays}
-              onChange={(event) => setWindowDays(Number(event.target.value))}
-              className="admin-select"
-            >
-              {DAY_WINDOW_OPTIONS.map((option) => (
-                <option key={option} value={option}>
-                  Last {option} days
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="admin-status-card">
-            <p className="supporter-label">Status</p>
-            <p className="supporter-status">
-              {credential
-                ? loading
-                  ? 'Loading analytics from the Worker.'
-                  : activeToken
-                    ? 'Using the saved read token.'
-                    : `Signed in with Twitch as ${twitchIdentity?.login ?? 'unknown'}.`
-                : 'Connect with Twitch to load analytics.'}
-            </p>
-            {lastUpdated ? (
-              <p className="helper-text">Last updated: {lastUpdated}</p>
-            ) : null}
-            {error ? <p className="helper-text helper-error">{error}</p> : null}
-            <p className="helper-text">
-              Summary endpoint: <code>{summaryUrl}</code>
-            </p>
-            <p className="helper-text">
-              Privacy note: this dashboard stores country, city, timezone, browser,
-              platform, and network organization for aggregate reporting. Raw IP
-              addresses are not stored.
-            </p>
             <div className="admin-toolbar">
-              <button
-                className="secondary-button"
-                type="button"
-                onClick={refreshSummary}
-                disabled={!credential || loading}
-              >
-                Refresh
+              <button className="primary-button" type="button" onClick={saveToken}>
+                Save token
               </button>
             </div>
+          </details>
+        </section>
+      </main>
+    );
+  }
+
+  // ---- Derived state -------------------------------------------------------
+  const intervalMinutes = dashboard?.health.intervalMinutes ?? 5;
+  const checks = CHECK_ORDER.map((name) => dashboard?.health.checks.find((check) => check.name === name)).filter(
+    (check): check is HealthCheckSummary => Boolean(check),
+  );
+  const checkStatuses = checks.map((check) => checkStatus(check, now, intervalMinutes));
+  const cronStale = dashboard ? !dashboard.lastSampleAt || now - dashboard.lastSampleAt > CRON_STALE_MS : false;
+  const apiStatus: Status = apiOk === null ? 'unknown' : apiOk ? 'good' : 'critical';
+
+  let overall: Status = 'good';
+  const problems: string[] = [];
+  if (apiStatus === 'critical') {
+    overall = 'critical';
+    problems.push('The Worker API is not responding.');
+  }
+  checks.forEach((check, index) => {
+    const label = CHECK_LABELS[check.name]?.label ?? check.name;
+    if (checkStatuses[index] === 'critical') {
+      overall = check.name === 'database' ? 'critical' : overall === 'critical' ? overall : 'warning';
+      problems.push(`${label} failed its last check${check.detail ? ` (${check.detail})` : ''}.`);
+    } else if (checkStatuses[index] === 'warning' && overall === 'good') {
+      overall = 'warning';
+      problems.push(`${label} had failures in this range.`);
+    }
+  });
+  if (cronStale && dashboard) {
+    if (overall === 'good') overall = 'warning';
+    problems.push(
+      dashboard.lastSampleAt
+        ? `The cron trigger last ran ${formatAge(dashboard.lastSampleAt, now)}.`
+        : 'The cron trigger has not recorded any samples yet.',
+    );
+  }
+  if (dashboard && !checks.length && overall === 'good') overall = 'unknown';
+
+  const overallText =
+    overall === 'good'
+      ? 'All systems operational'
+      : overall === 'unknown'
+        ? 'Waiting for the first health checks'
+        : overall === 'critical'
+          ? 'Service disruption'
+          : 'Degraded performance';
+
+  const live = dashboard?.live;
+  const concurrency = dashboard?.concurrency;
+  const byOverlay = OVERLAY_ORDER.map((overlay) => ({
+    overlay,
+    now: live?.byOverlay.find((row) => row.overlay === overlay)?.overlays ?? 0,
+    streamers: live?.byOverlay.find((row) => row.overlay === overlay)?.owners ?? 0,
+    peak: concurrency?.byOverlay.find((row) => row.overlay === overlay)?.peakOverlays ?? 0,
+  }));
+  const overlayMax = Math.max(1, ...byOverlay.map((row) => Math.max(row.now, row.peak)));
+
+  return (
+    <main className="ops-page">
+      {/* ---- Header ---- */}
+      <header className="ops-header">
+        <div>
+          <p className="eyebrow">Stream tools · Ops</p>
+          <h1>Admin dashboard</h1>
+        </div>
+        <div className="ops-header-meta">
+          <span className="ops-muted">
+            {activeToken ? 'Signed in with read token' : `Signed in as ${twitchIdentity?.login ?? 'unknown'}`}
+          </span>
+          <span className="ops-refresh">
+            <span className={`ops-pulse${loading ? ' is-loading' : ''}`} aria-hidden="true" />
+            {dashboard ? `Updated ${formatAge(dashboard.generatedAt, now)}` : loading ? 'Loading…' : 'Not loaded'}
+            <span className="ops-muted"> · auto-refresh 30s</span>
+          </span>
+          {activeToken ? (
+            <button className="ops-link-button" type="button" onClick={clearToken}>
+              Forget token
+            </button>
+          ) : null}
+        </div>
+      </header>
+
+      {/* ---- Overall status banner ---- */}
+      <section className={`ops-banner is-${overall}`} aria-live="polite">
+        <StatusIcon status={overall} />
+        <div>
+          <p className="ops-banner-title">{overallText}</p>
+          {problems.length ? (
+            <ul className="ops-banner-problems">
+              {problems.map((problem) => (
+                <li key={problem}>{problem}</li>
+              ))}
+            </ul>
+          ) : (
+            <p className="ops-muted">
+              {dashboard
+                ? `Every check passed. Health is probed every ${intervalMinutes} minutes.`
+                : 'Loading the latest status…'}
+            </p>
+          )}
+        </div>
+        <button className="secondary-button ops-banner-action" type="button" onClick={() => void runChecksNow()} disabled={runningChecks}>
+          {runningChecks ? 'Checking…' : 'Run checks now'}
+        </button>
+      </section>
+
+      {error ? (
+        <p className="ops-error" role="alert">
+          <StatusIcon status="critical" /> {error}
+        </p>
+      ) : null}
+
+      {/* ---- Live now ---- */}
+      <section className="ops-section">
+        <div className="ops-section-head">
+          <div>
+            <h2>Concurrent users</h2>
+            <p className="ops-muted">
+              Overlays open in OBS. Each one sends a heartbeat every minute; a streamer can run several.
+            </p>
+          </div>
+          <div className="ops-range" role="group" aria-label="Time range">
+            {RANGES.map((option) => (
+              <button
+                key={option}
+                type="button"
+                className={option === range ? 'is-active' : ''}
+                aria-pressed={option === range}
+                onClick={() => setRange(option)}
+              >
+                {option}
+              </button>
+            ))}
           </div>
         </div>
 
-        <div className="admin-content-panel">
-          {summary ? (
-            <>
-              {!hasTrackedEvents(summary) ? (
-                <section className="admin-empty-state">
-                  <div className="admin-section-heading">
-                    <p className="admin-section-kicker">Summary</p>
-                    <h2>Worker connected, but no events yet</h2>
-                  </div>
-                  <p className="helper-text">
-                    The admin token worked and the summary endpoint responded, but
-                    there are no recorded analytics rows in the selected window.
-                  </p>
-                  <p className="helper-text">
-                    Open the settings page from the same deployment, copy an overlay
-                    link, then load that overlay URL once in a browser or OBS. The
-                    admin page itself does not generate analytics events.
-                  </p>
-                </section>
-              ) : null}
+        <div className="ops-kpis">
+          <article className="ops-kpi is-hero">
+            <p className="ops-kpi-label">
+              <span className="ops-live-dot" aria-hidden="true" /> Live overlays now
+            </p>
+            <p className="ops-kpi-value">{live ? formatNumber(live.overlays) : '—'}</p>
+            <p className="ops-kpi-sub">{live ? `${formatNumber(live.owners)} streamers` : ' '}</p>
+          </article>
+          <article className="ops-kpi">
+            <p className="ops-kpi-label">Peak · {RANGE_LABELS[range].toLowerCase()}</p>
+            <p className="ops-kpi-value">{concurrency?.peak ? formatNumber(concurrency.peak.overlays) : '—'}</p>
+            <p className="ops-kpi-sub">
+              {concurrency?.peak && concurrency.peak.overlays > 0
+                ? formatBucket(concurrency.peak.at, 3_600_000)
+                : 'No overlays yet'}
+            </p>
+          </article>
+          <article className="ops-kpi">
+            <p className="ops-kpi-label">Peak streamers</p>
+            <p className="ops-kpi-value">{concurrency ? formatNumber(concurrency.peakOwners) : '—'}</p>
+            <p className="ops-kpi-sub">{RANGE_LABELS[range]}</p>
+          </article>
+          <article className="ops-kpi">
+            <p className="ops-kpi-label">Average overlays</p>
+            <p className="ops-kpi-value">{concurrency ? concurrency.averageOverlays : '—'}</p>
+            <p className="ops-kpi-sub">
+              {concurrency ? `${formatNumber(concurrency.samples)} minute samples` : ' '}
+            </p>
+          </article>
+          <article className="ops-kpi">
+            <p className="ops-kpi-label">Last heartbeat</p>
+            <p className="ops-kpi-value is-small">{dashboard ? formatAge(dashboard.lastHeartbeatAt, now) : '—'}</p>
+            <p className="ops-kpi-sub">From any overlay</p>
+          </article>
+        </div>
 
-              <section className="admin-group-panel is-live">
-                <div className="admin-section-heading">
-                  <p className="admin-section-kicker">Live</p>
-                  <h2>Live now</h2>
-                  <p className="admin-section-copy">
-                    Overlays open in OBS right now. Each one sends a heartbeat every
-                    minute, so this count is at most about{' '}
-                    {Math.round((summary.live?.windowSeconds ?? 150) / 60)} minutes
-                    behind. It refreshes every minute. One streamer can have
-                    several overlays open (for example the same overlay in two scenes).
-                  </p>
-                </div>
-
-                {summary.live ? (
-                  <>
-                    <div className="admin-totals-grid">
-                      <article className="admin-total-card">
-                        <p className="admin-total-label">Live overlays</p>
-                        <p className="admin-total-value">
-                          {formatNumber(summary.live.overlays)}
-                        </p>
-                      </article>
-                      <article className="admin-total-card">
-                        <p className="admin-total-label">Live streamers</p>
-                        <p className="admin-total-value">
-                          {formatNumber(summary.live.owners)}
-                        </p>
-                      </article>
-                      {(['game-score', 'globe', 'scoreboard'] as const).map((kind) => {
-                        const entry = summary.live?.byOverlay.find((row) => row.overlay === kind);
-                        return (
-                          <article className="admin-total-card" key={kind}>
-                            <p className="admin-total-label">{LIVE_OVERLAY_LABELS[kind]}</p>
-                            <p className="admin-total-value">
-                              {formatNumber(entry?.overlays ?? 0)}
-                            </p>
-                          </article>
-                        );
-                      })}
-                    </div>
-
-                    {summary.live.channels.length ? (
-                      <div className="admin-table-wrap">
-                        <table className="admin-table">
-                          <thead>
-                            <tr>
-                              <th>Channel</th>
-                              <th>Overlay</th>
-                              <th>Live since</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {summary.live.channels.map((entry) => (
-                              <tr key={`${entry.channel}|${entry.overlay}`}>
-                                <td>
-                                  <a
-                                    href={`https://www.twitch.tv/${entry.channel}`}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                  >
-                                    {entry.channel}
-                                  </a>
-                                </td>
-                                <td>{LIVE_OVERLAY_LABELS[entry.overlay] ?? entry.overlay}</td>
-                                <td>{new Date(entry.since).toLocaleTimeString()}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    ) : null}
-                  </>
-                ) : (
-                  <p className="helper-text">
-                    The live count isn&apos;t available. Deploy the latest Worker to turn it on.
-                  </p>
-                )}
-              </section>
-
-              <section className="admin-group-panel is-overview">
-                <div className="admin-section-heading">
-                  <p className="admin-section-kicker">Overview</p>
-                  <h2>Usage snapshot</h2>
-                  <p className="admin-section-copy">
-                    Start here for the quick read: how many installs reached the
-                    app, how many copied an overlay link, and how many actually
-                    loaded it.
-                  </p>
-                </div>
-
-                <div className="admin-metric-groups">
-                  <section className="admin-metric-group">
-                    <p className="admin-metric-kicker">Installs</p>
-                    <h3 className="admin-metric-group-title">Reach</h3>
-                    <p className="admin-metric-group-copy">
-                      Distinct installs that touched the settings page or made it
-                      through to an overlay load in the selected window.
-                    </p>
-                    <div className="admin-totals-grid">
-                      <article className="admin-total-card">
-                        <p className="admin-total-label">Unique installs</p>
-                        <p className="admin-total-value">
-                          {formatNumber(summary.totals.uniqueUsers)}
-                        </p>
-                      </article>
-                      <article className="admin-total-card">
-                        <p className="admin-total-label">Settings installs</p>
-                        <p className="admin-total-value">
-                          {formatNumber(summary.totals.settingsUsers)}
-                        </p>
-                      </article>
-                      <article className="admin-total-card">
-                        <p className="admin-total-label">Overlay installs</p>
-                        <p className="admin-total-value">
-                          {formatNumber(summary.totals.overlayUsers)}
-                        </p>
-                      </article>
-                    </div>
-                  </section>
-
-                  <section className="admin-metric-group">
-                    <p className="admin-metric-kicker">Actions</p>
-                    <h3 className="admin-metric-group-title">Engagement</h3>
-                    <p className="admin-metric-group-copy">
-                      These counts show what people actually did after opening the
-                      app: view settings, copy a URL, and load the overlay.
-                    </p>
-                    <div className="admin-totals-grid">
-                      <article className="admin-total-card">
-                        <p className="admin-total-label">Settings views</p>
-                        <p className="admin-total-value">
-                          {formatNumber(summary.totals.settingsViews)}
-                        </p>
-                      </article>
-                      <article className="admin-total-card">
-                        <p className="admin-total-label">Link copies</p>
-                        <p className="admin-total-value">
-                          {formatNumber(summary.totals.overlayLinkCopies)}
-                        </p>
-                      </article>
-                      <article className="admin-total-card">
-                        <p className="admin-total-label">Overlay loads</p>
-                        <p className="admin-total-value">
-                          {formatNumber(summary.totals.overlayLoads)}
-                        </p>
-                      </article>
-                    </div>
-                  </section>
-                </div>
-              </section>
-
-              <section className="admin-group-panel is-activity">
-                <div className="admin-section-heading">
-                  <p className="admin-section-kicker">Activity</p>
-                  <h2>Daily trend</h2>
-                  <p className="admin-section-copy">
-                    Use this table to spot whether usage is growing, flat, or tied
-                    to specific stream days.
-                  </p>
-                </div>
-                {summary.daily.length ? (
-                  <div className="admin-table-wrap">
-                    <table className="admin-table">
-                      <thead>
-                        <tr>
-                          <th>Day</th>
-                          <th>Unique installs</th>
-                          <th>Overlay loads</th>
-                          <th>Link copies</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {summary.daily.map((entry) => (
-                          <tr key={entry.day}>
-                            <td>{entry.day}</td>
-                            <td>{formatNumber(entry.uniqueUsers)}</td>
-                            <td>{formatNumber(entry.overlayLoads)}</td>
-                            <td>{formatNumber(entry.overlayLinkCopies)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <p className="helper-text">
-                    No analytics events found in the selected window.
-                  </p>
-                )}
-              </section>
-
-              <section className="admin-group-panel is-analytics">
-                <div className="admin-section-heading">
-                  <p className="admin-section-kicker">Audience</p>
-                  <h2>User analytics</h2>
-                  <p className="admin-section-copy">
-                    Aggregate viewer environment data captured by the Worker:
-                    geography, platform, browser family, and network organization.
-                  </p>
-                </div>
-                <section className="admin-breakdown-grid">
-                  <BreakdownTable
-                    entries={summary.audience.countries}
-                    emptyLabel="No country data yet."
-                    groupKey="countries"
-                    kicker="Audience"
-                    title="Countries"
-                    tone="audience"
-                  />
-                  <BreakdownTable
-                    entries={summary.audience.regions}
-                    emptyLabel="No region data yet."
-                    groupKey="regions"
-                    kicker="Audience"
-                    title="Regions"
-                    tone="audience"
-                  />
-                  <BreakdownTable
-                    entries={summary.audience.cities}
-                    emptyLabel="No city data yet."
-                    groupKey="cities"
-                    kicker="Audience"
-                    title="Cities"
-                    tone="audience"
-                  />
-                  <BreakdownTable
-                    entries={summary.audience.timezones}
-                    emptyLabel="No timezone data yet."
-                    groupKey="timezones"
-                    kicker="Audience"
-                    title="Timezones"
-                    tone="audience"
-                  />
-                  <BreakdownTable
-                    entries={summary.audience.browsers}
-                    emptyLabel="No browser data yet."
-                    groupKey="browsers"
-                    kicker="Audience"
-                    title="Browsers"
-                    tone="audience"
-                  />
-                  <BreakdownTable
-                    entries={summary.audience.platforms}
-                    emptyLabel="No platform data yet."
-                    groupKey="platforms"
-                    kicker="Audience"
-                    title="Platforms"
-                    tone="audience"
-                  />
-                  <BreakdownTable
-                    entries={summary.audience.networks}
-                    emptyLabel="No network data yet."
-                    groupKey="networks"
-                    kicker="Audience"
-                    title="Network organizations"
-                    tone="audience"
-                  />
-                </section>
-              </section>
-
-              <section className="admin-group-panel is-settings">
-                <div className="admin-section-heading">
-                  <p className="admin-section-kicker">Configuration</p>
-                  <h2>User settings</h2>
-                  <p className="admin-section-copy">
-                    These breakdowns show the latest saved overlay preferences per
-                    install, so you can see which setups people actually prefer.
-                  </p>
-                </div>
-                <section className="admin-breakdown-grid">
-                  <BreakdownTable
-                    entries={summary.settings.style}
-                    emptyLabel="No style selections yet."
-                    groupKey="style"
-                    kicker="Settings"
-                    title="Style"
-                  />
-                  <BreakdownTable
-                    entries={summary.settings.layout}
-                    emptyLabel="No layout selections yet."
-                    groupKey="layout"
-                    kicker="Settings"
-                    title="Layout"
-                  />
-                  <BreakdownTable
-                    entries={summary.settings.mode}
-                    emptyLabel="No mode selections yet."
-                    groupKey="mode"
-                    kicker="Settings"
-                    title="Mode"
-                  />
-                  <BreakdownTable
-                    entries={summary.settings.refreshSeconds}
-                    emptyLabel="No refresh settings yet."
-                    groupKey="refreshSeconds"
-                    kicker="Settings"
-                    title="Refresh interval"
-                  />
-                  <BreakdownTable
-                    entries={summary.settings.playoffsOnly}
-                    emptyLabel="No playoffs settings yet."
-                    groupKey="playoffsOnly"
-                    kicker="Settings"
-                    title="Playoffs filter"
-                  />
-                  <BreakdownTable
-                    entries={summary.settings.showClock}
-                    emptyLabel="No clock settings yet."
-                    groupKey="showClock"
-                    kicker="Settings"
-                    title="Clock"
-                  />
-                  <BreakdownTable
-                    entries={summary.settings.teamCount}
-                    emptyLabel="No team count settings yet."
-                    groupKey="teamCount"
-                    kicker="Settings"
-                    title="Team count"
-                  />
-                  <BreakdownTable
-                    entries={summary.settings.teams}
-                    emptyLabel="No team selections yet."
-                    groupKey="teams"
-                    kicker="Settings"
-                    title="Team selection"
-                  />
-                  <BreakdownTable
-                    entries={summary.settings.paths}
-                    emptyLabel="No paths recorded yet."
-                    groupKey="paths"
-                    kicker="Settings"
-                    title="Entry path"
-                  />
-                </section>
-              </section>
-            </>
+        <div className="ops-card">
+          <h3 className="ops-card-title">Concurrency · {RANGE_LABELS[range].toLowerCase()}</h3>
+          {dashboard ? (
+            <ConcurrencyChart
+              points={dashboard.concurrency.series}
+              bucketMs={dashboard.bucketMs}
+              range={dashboard.range}
+              rangeMs={dashboard.rangeMs}
+              endAt={dashboard.generatedAt}
+            />
           ) : (
-            <section className="admin-empty-state">
-              <div className="admin-section-heading">
-                <p className="admin-section-kicker">Summary</p>
-                <h2>Stats will appear here</h2>
+            <div className="ops-skeleton" />
+          )}
+        </div>
+
+        <div className="ops-grid-2">
+          <div className="ops-card">
+            <h3 className="ops-card-title">By overlay</h3>
+            <table className="ops-overlay-table">
+              <thead>
+                <tr>
+                  <th>Overlay</th>
+                  <th>Now</th>
+                  <th className="ops-col-bar">
+                    <span className="sr-only">Now compared with peak</span>
+                  </th>
+                  <th>Peak</th>
+                </tr>
+              </thead>
+              <tbody>
+                {byOverlay.map((row) => (
+                  <tr key={row.overlay}>
+                    <td>{OVERLAY_LABELS[row.overlay]}</td>
+                    <td className="ops-num">
+                      {row.now}
+                      <span className="ops-muted"> · {row.streamers} str.</span>
+                    </td>
+                    <td className="ops-col-bar">
+                      <span className="ops-bar-track" title={`Now ${row.now}, peak ${row.peak}`}>
+                        <i className="is-peak" style={{ width: `${(row.peak / overlayMax) * 100}%` }} />
+                        <i className="is-now" style={{ width: `${(row.now / overlayMax) * 100}%` }} />
+                      </span>
+                    </td>
+                    <td className="ops-num">{row.peak}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="ops-footnote">
+              <span className="ops-key is-now" /> now <span className="ops-key is-peak" /> peak in range
+            </p>
+          </div>
+
+          <div className="ops-card">
+            <h3 className="ops-card-title">
+              Live channels <span className="ops-muted">· globe overlays</span>
+            </h3>
+            {live?.channels.length ? (
+              <div className="admin-table-wrap ops-table-scroll is-short">
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>Channel</th>
+                      <th>Overlay</th>
+                      <th>Live for</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {live.channels.map((entry) => (
+                      <tr key={`${entry.channel}|${entry.overlay}`}>
+                        <td>
+                          <a href={`https://www.twitch.tv/${entry.channel}`} target="_blank" rel="noreferrer">
+                            {entry.channel}
+                          </a>
+                        </td>
+                        <td>{OVERLAY_LABELS[entry.overlay] ?? entry.overlay}</td>
+                        <td>{formatAge(entry.since, now).replace(' ago', '')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
-              {!credential ? (
-                <p className="helper-text">
-                  Connect with Twitch (or load a read token) to query the protected Worker endpoint.
+            ) : (
+              <p className="ops-muted">
+                No globe overlays are live. Game score overlays don&apos;t report a channel name.
+              </p>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* ---- Health ---- */}
+      <section className="ops-section">
+        <div className="ops-section-head">
+          <div>
+            <h2>Service health</h2>
+            <p className="ops-muted">
+              Probed by the Worker every {intervalMinutes} minutes. Uptime covers{' '}
+              {RANGE_LABELS[range].toLowerCase()}
+              {dashboard && dashboard.health.windowMs < dashboard.rangeMs ? ' (checks are kept for 14 days)' : ''}.
+            </p>
+          </div>
+        </div>
+
+        <div className="ops-health-grid">
+          <article className="ops-card ops-health">
+            <div className="ops-health-head">
+              <h3>{CHECK_LABELS.api.label}</h3>
+              <StatusBadge status={apiStatus} />
+            </div>
+            <p className="ops-muted ops-health-desc">{CHECK_LABELS.api.description}</p>
+            <dl className="ops-health-stats">
+              <div>
+                <dt>Latency</dt>
+                <dd>{apiLatencyMs === null ? '—' : `${apiLatencyMs} ms`}</dd>
+              </div>
+              <div>
+                <dt>Cron</dt>
+                <dd className={cronStale ? 'is-warning' : ''}>
+                  {dashboard ? formatAge(dashboard.lastSampleAt, now) : '—'}
+                </dd>
+              </div>
+            </dl>
+          </article>
+
+          {CHECK_ORDER.map((name) => {
+            const check = checks.find((candidate) => candidate.name === name);
+            const status = check ? checkStatus(check, now, intervalMinutes) : 'unknown';
+            return (
+              <article key={name} className="ops-card ops-health">
+                <div className="ops-health-head">
+                  <h3>{CHECK_LABELS[name].label}</h3>
+                  <StatusBadge status={status} />
+                </div>
+                <p className="ops-muted ops-health-desc">{CHECK_LABELS[name].description}</p>
+                <dl className="ops-health-stats">
+                  <div>
+                    <dt>Uptime</dt>
+                    <dd>{check ? formatUptime(check.uptime) : '—'}</dd>
+                  </div>
+                  <div>
+                    <dt>Latency</dt>
+                    <dd>{check ? `${check.latencyMs} ms` : '—'}</dd>
+                  </div>
+                  <div>
+                    <dt>Avg</dt>
+                    <dd>{check ? `${check.avgLatencyMs} ms` : '—'}</dd>
+                  </div>
+                </dl>
+                {check ? <HealthStrip recent={check.recent} /> : <div className="ops-strip is-placeholder" />}
+                <p className="ops-footnote">
+                  {check
+                    ? `Checked ${formatAge(check.checkedAt, now)}${check.detail ? ` · ${check.detail}` : ''}`
+                    : 'Not checked yet'}
                 </p>
-              ) : loading ? (
-                <p className="helper-text">
-                  Querying the Worker summary endpoint now.
-                </p>
-              ) : error ? (
-                <>
-                  <p className="helper-text">
-                    The dashboard could not load analytics from the Worker.
-                  </p>
-                  <p className="helper-text">
-                    Check that `VITE_API_BASE_URL` points to your deployed Worker,
-                    `ANALYTICS_DB` is bound, the D1 schema has been applied, and
-                    `ANALYTICS_READ_TOKEN` matches the deployed secret.
-                  </p>
-                </>
-              ) : (
-                <p className="helper-text">
-                  Save your token to load the current analytics summary.
-                </p>
-              )}
-            </section>
+              </article>
+            );
+          })}
+        </div>
+
+        <div className="ops-card">
+          <h3 className="ops-card-title">Recent incidents</h3>
+          {dashboard?.health.incidents.length ? (
+            <div className="admin-table-wrap ops-table-scroll is-short">
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>When</th>
+                    <th>Service</th>
+                    <th>Problem</th>
+                    <th>Latency</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {dashboard.health.incidents.map((incident) => (
+                    <tr key={`${incident.name}-${incident.at}`}>
+                      <td>{new Date(incident.at).toLocaleString()}</td>
+                      <td>{CHECK_LABELS[incident.name]?.label ?? incident.name}</td>
+                      <td>{incident.detail ?? (incident.statusCode ? `HTTP ${incident.statusCode}` : 'Failed')}</td>
+                      <td>{incident.latencyMs} ms</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="ops-muted">
+              <StatusIcon status="good" /> No failed checks {RANGE_LABELS[range].toLowerCase()}.
+            </p>
           )}
         </div>
       </section>
+
+      {/* ---- Usage ---- */}
+      <section className="ops-section">
+        <div className="ops-section-head">
+          <div>
+            <h2>Usage</h2>
+            <p className="ops-muted">
+              From overlay and settings page events over the last {RANGE_TO_DAYS[range]}{' '}
+              {RANGE_TO_DAYS[range] === 1 ? 'day' : 'days'}. Refreshes every 5 minutes.
+            </p>
+          </div>
+        </div>
+
+        <div className="ops-kpis is-compact">
+          {[
+            ['Unique installs', summary?.totals.uniqueUsers],
+            ['Overlay installs', summary?.totals.overlayUsers],
+            ['Overlay loads', summary?.totals.overlayLoads],
+            ['Settings views', summary?.totals.settingsViews],
+            ['Link copies', summary?.totals.overlayLinkCopies],
+          ].map(([label, value]) => (
+            <article key={label as string} className="ops-kpi">
+              <p className="ops-kpi-label">{label}</p>
+              <p className="ops-kpi-value is-small">{typeof value === 'number' ? formatNumber(value) : '—'}</p>
+            </article>
+          ))}
+        </div>
+
+        {summary ? (
+          <>
+            <details className="ops-card ops-details">
+              <summary>Daily activity</summary>
+              {summary.daily.length ? (
+                <div className="admin-table-wrap ops-table-scroll">
+                  <table className="admin-table">
+                    <thead>
+                      <tr>
+                        <th>Day</th>
+                        <th>Unique installs</th>
+                        <th>Overlay loads</th>
+                        <th>Link copies</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {summary.daily.map((entry) => (
+                        <tr key={entry.day}>
+                          <td>{entry.day}</td>
+                          <td>{formatNumber(entry.uniqueUsers)}</td>
+                          <td>{formatNumber(entry.overlayLoads)}</td>
+                          <td>{formatNumber(entry.overlayLinkCopies)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="ops-muted">No events in this window.</p>
+              )}
+            </details>
+
+            <details className="ops-card ops-details">
+              <summary>Audience</summary>
+              <div className="ops-breakdown-grid">
+                <BreakdownList title="Countries" groupKey="countries" entries={summary.audience.countries} />
+                <BreakdownList title="Regions" groupKey="regions" entries={summary.audience.regions} />
+                <BreakdownList title="Cities" groupKey="cities" entries={summary.audience.cities} />
+                <BreakdownList title="Timezones" groupKey="timezones" entries={summary.audience.timezones} />
+                <BreakdownList title="Browsers" groupKey="browsers" entries={summary.audience.browsers} />
+                <BreakdownList title="Platforms" groupKey="platforms" entries={summary.audience.platforms} />
+                <BreakdownList title="Networks" groupKey="networks" entries={summary.audience.networks} />
+              </div>
+            </details>
+
+            <details className="ops-card ops-details">
+              <summary>Overlay settings</summary>
+              <div className="ops-breakdown-grid">
+                <BreakdownList title="Style" groupKey="style" entries={summary.settings.style} />
+                <BreakdownList title="Layout" groupKey="layout" entries={summary.settings.layout} />
+                <BreakdownList title="Mode" groupKey="mode" entries={summary.settings.mode} />
+                <BreakdownList title="Refresh interval" groupKey="refreshSeconds" entries={summary.settings.refreshSeconds} />
+                <BreakdownList title="Playoffs filter" groupKey="playoffsOnly" entries={summary.settings.playoffsOnly} />
+                <BreakdownList title="Clock" groupKey="showClock" entries={summary.settings.showClock} />
+                <BreakdownList title="Team count" groupKey="teamCount" entries={summary.settings.teamCount} />
+                <BreakdownList title="Teams" groupKey="teams" entries={summary.settings.teams} />
+                <BreakdownList title="Entry path" groupKey="paths" entries={summary.settings.paths} />
+              </div>
+            </details>
+          </>
+        ) : null}
+      </section>
+
+      <footer className="ops-footer">
+        <span>
+          App v{__APP_VERSION__}
+          {__APP_BUILD_NUMBER__ ? ` · build ${__APP_BUILD_NUMBER__}` : ''}
+        </span>
+        <span>Privacy: country, city, browser and network are stored for aggregate reporting. Raw IPs are not.</span>
+      </footer>
     </main>
   );
 }

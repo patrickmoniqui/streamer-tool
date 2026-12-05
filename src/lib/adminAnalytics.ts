@@ -92,6 +92,84 @@ export function storeAdminToken(token: string): void {
   storage.setItem(ADMIN_TOKEN_STORAGE_KEY, normalizedToken);
 }
 
+export type DashboardRange = '1h' | '24h' | '7d' | '30d';
+
+export interface ConcurrencyPoint {
+  t: number;
+  overlays: number;
+  owners: number;
+}
+
+export interface HealthCheckSummary {
+  name: string;
+  ok: boolean;
+  checkedAt: number;
+  latencyMs: number;
+  statusCode: number | null;
+  detail: string | null;
+  uptime: number | null;
+  checks: number;
+  avgLatencyMs: number;
+  recent: Array<{ t: number; ok: boolean; latencyMs: number }>;
+}
+
+export interface HealthIncident {
+  name: string;
+  at: number;
+  latencyMs: number;
+  statusCode: number | null;
+  detail: string | null;
+}
+
+export interface OpsDashboard {
+  generatedAt: number;
+  range: DashboardRange;
+  rangeMs: number;
+  bucketMs: number;
+  live: LiveOverlaySummary;
+  lastHeartbeatAt: number | null;
+  lastSampleAt: number | null;
+  concurrency: {
+    series: ConcurrencyPoint[];
+    peak: { overlays: number; owners: number; at: number } | null;
+    peakOwners: number;
+    averageOverlays: number;
+    samples: number;
+    byOverlay: Array<{ overlay: string; peakOverlays: number; peakOwners: number }>;
+  };
+  health: {
+    intervalMinutes: number;
+    windowMs: number;
+    checks: HealthCheckSummary[];
+    incidents: HealthIncident[];
+  };
+}
+
+/** Loads the ops dashboard. `runChecks` takes a fresh sample and probes health first. */
+export async function fetchOpsDashboard(
+  token: string,
+  range: DashboardRange,
+  options: { runChecks?: boolean; signal?: AbortSignal } = {},
+): Promise<OpsDashboard> {
+  const url = new URL(`${getApiBaseUrl()}/analytics/dashboard`, window.location.origin);
+  url.searchParams.set('range', range);
+  const response = await fetch(url, {
+    method: options.runChecks ? 'POST' : 'GET',
+    headers: { Authorization: `Bearer ${token.trim()}`, Accept: 'application/json' },
+    credentials: 'omit',
+    signal: options.signal,
+  });
+  const body = (await response.json().catch(() => null)) as (OpsDashboard & { error?: string }) | null;
+
+  if (!response.ok || !body) {
+    throw Object.assign(new Error(body?.error ?? `Dashboard request failed with ${response.status}.`), {
+      status: response.status,
+    });
+  }
+
+  return body;
+}
+
 /** Asks the Worker whether this Twitch token belongs to an admin account. */
 export async function checkAdminAccess(
   twitchToken: string,
