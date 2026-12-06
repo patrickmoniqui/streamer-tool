@@ -887,7 +887,7 @@ async function fetchSoccerGames(date: Date, env: Env): Promise<NormalizedGame[]>
       },
       cf: {
         cacheEverything: true,
-        cacheTtl: buildCacheTtl('/soccer/score/now'),
+        cacheTtl: SOCCER_FRESH_SECONDS,
       },
     });
   } catch (error) {
@@ -910,53 +910,111 @@ async function fetchSoccerGames(date: Date, env: Env): Promise<NormalizedGame[]>
     .filter((game): game is NormalizedGame => Boolean(game));
 }
 
-async function buildSoccerProxyResponse(
-  request: Request,
+// ESPN's all-leagues scoreboard is ~1 MB: parsing it takes about the whole
+// 10 ms CPU budget of the free plan. So it is parsed at most once per
+// SOCCER_FRESH_SECONDS per data centre, shared by every soccer route, and
+// refreshed after the response is sent, never while a viewer waits.
+const SOCCER_FRESH_SECONDS = 30;
+const SOCCER_STALE_SECONDS = 15 * 60;
+const SOCCER_CACHE_ORIGIN = 'https://soccer-games.internal';
+
+function soccerCacheKey(date: Date, suffix = ''): Request {
+  return new Request(`${SOCCER_CACHE_ORIGIN}/${formatEspnDate(date)}${suffix}`, { method: 'GET' });
+}
+
+/** Fetches and parses ESPN once, then stores the small normalized list. Returns it as JSON text. */
+async function refreshSoccerGames(date: Date, env: Env): Promise<SoccerGamesJson> {
+  const games = await fetchSoccerGames(date, env);
+  const gamesJson = JSON.stringify(games);
+  await caches.default.put(
+    soccerCacheKey(date),
+    new Response(gamesJson, {
+      headers: {
+        'Content-Type': 'application/json',
+        'Cache-Control': `public, max-age=${SOCCER_STALE_SECONDS}`,
+        'X-Fetched-At': String(Date.now()),
+        'X-Game-Count': String(games.length),
+      },
+    }),
+  );
+  return { gamesJson, gameCount: games.length, stale: false };
+}
+
+interface SoccerGamesJson {
+  gamesJson: string;
+  gameCount: number;
+  stale: boolean;
+}
+
+/** Normalized games for one ESPN date as JSON text, served from cache whenever possible. */
+async function getSoccerGamesJson(
+  date: Date,
   env: Env,
+  ctx: ExecutionContext,
+): Promise<SoccerGamesJson> {
+  const cache = caches.default;
+  const cached = await cache.match(soccerCacheKey(date));
+
+  if (!cached) {
+    return refreshSoccerGames(date, env);
+  }
+
+  const fetchedAt = Number(cached.headers.get('X-Fetched-At')) || 0;
+  const gamesJson = await cached.text();
+  const gameCount = Number(cached.headers.get('X-Game-Count')) || 0;
+
+  if (Date.now() - fetchedAt < SOCCER_FRESH_SECONDS * 1000) {
+    return { gamesJson, gameCount, stale: false };
+  }
+
+  // Old copy: answer with it now and refresh in the background, once.
+  const lockKey = soccerCacheKey(date, '/refreshing');
+
+  if (!(await cache.match(lockKey))) {
+    await cache.put(
+      lockKey,
+      new Response('1', { headers: { 'Cache-Control': `public, max-age=${SOCCER_FRESH_SECONDS}` } }),
+    );
+    ctx.waitUntil(refreshSoccerGames(date, env).catch(() => undefined));
+  }
+
+  return { gamesJson, gameCount, stale: Date.now() - fetchedAt > SOCCER_FRESH_SECONDS * 4 * 1000 };
+}
+
+async function buildSoccerProxyResponse(
+  env: Env,
+  ctx: ExecutionContext,
   pathname: string,
 ): Promise<Response> {
   const date = parseScoreDate(pathname);
   const currentDate = formatIsoDate(date);
   const previousDate = formatIsoDate(addDays(date, -1));
   const nextDate = formatIsoDate(addDays(date, 1));
-  const cache = caches.default;
-  const cacheKey = new Request(request.url, { method: 'GET' });
-  const cached = await cache.match(cacheKey);
+  let result: SoccerGamesJson;
 
-  if (cached) {
-    return new Response(cached.body, {
-      status: cached.status,
-      headers: mergeProxyHeaders(cached, pathname),
-    });
+  try {
+    result = await getSoccerGamesJson(date, env, ctx);
+  } catch {
+    const headers = mergeProxyHeaders(new Response(), pathname);
+    headers.set('Retry-After', String(SOCCER_FRESH_SECONDS));
+    return new Response(JSON.stringify({ error: 'Soccer data temporarily unavailable' }), { status: 503, headers });
   }
 
-  const games = await fetchSoccerGames(date, env);
+  // The games list is spliced in as text so it is never parsed again per request.
+  const { gamesJson, gameCount } = result;
   const body = pathname.startsWith('/soccer/schedule/')
-    ? {
-        previousStartDate: previousDate,
-        nextStartDate: nextDate,
-        gameWeek: [
-          {
-            date: currentDate,
-            dayAbbrev: new Intl.DateTimeFormat('en-US', {
-              weekday: 'short',
-              timeZone: 'UTC',
-            }).format(date),
-            numberOfGames: games.length,
-            games,
-          },
-        ],
-      }
-    : {
-        currentDate,
-        prevDate: previousDate,
-        nextDate,
-        games,
-      };
+    ? `{"previousStartDate":${JSON.stringify(previousDate)},"nextStartDate":${JSON.stringify(nextDate)},"gameWeek":[{"date":${JSON.stringify(currentDate)},"dayAbbrev":${JSON.stringify(
+        new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' }).format(date),
+      )},"numberOfGames":${gameCount},"games":${gamesJson}}]}`
+    : `{"currentDate":${JSON.stringify(currentDate)},"prevDate":${JSON.stringify(previousDate)},"nextDate":${JSON.stringify(nextDate)},"games":${gamesJson}}`;
+  const headers = mergeProxyHeaders(new Response(), pathname);
+  headers.set('Content-Type', 'application/json');
 
-  const response = jsonResponse(body, mergeProxyHeaders(new Response(), pathname));
-  await cache.put(cacheKey, response.clone());
-  return response;
+  if (result.stale) {
+    headers.set('X-Upstream-Stale', '1');
+  }
+
+  return new Response(body, { status: 200, headers });
 }
 
 function parseCookies(request: Request): Record<string, string> {
@@ -3560,7 +3618,7 @@ async function handleClearGlobeSession(
   return jsonResponse({ ok: true }, headers);
 }
 
-async function proxyRequest(request: Request, env: Env): Promise<Response> {
+async function proxyRequest(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const url = new URL(request.url);
   let pathname = url.pathname.replace(/^\/api/, '');
 
@@ -3575,7 +3633,7 @@ async function proxyRequest(request: Request, env: Env): Promise<Response> {
       });
     }
 
-    return buildSoccerProxyResponse(request, env, pathname);
+    return buildSoccerProxyResponse(env, ctx, pathname);
   }
 
   if (pathname.startsWith('/nhl/')) {
@@ -4144,7 +4202,7 @@ function handleTwitchLogout(request: Request, env: Env): Response {
   });
 }
 
-async function routeRequest(request: Request, env: Env): Promise<Response> {
+async function routeRequest(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
     if (url.pathname.startsWith('/api/twitch/')) return handleSharedTwitch(request, env);
@@ -4248,7 +4306,7 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       return handleClearGlobeSession(request, env);
     }
 
-    return proxyRequest(request, env);
+    return proxyRequest(request, env, ctx);
 }
 
 export default {
@@ -4256,7 +4314,7 @@ export default {
     let response: Response;
 
     try {
-      response = await routeRequest(request, env);
+      response = await routeRequest(request, env, ctx);
     } catch {
       // Uncaught errors would otherwise surface as Cloudflare error 1101 with
       // no CORS headers, which the overlay can't even read.
