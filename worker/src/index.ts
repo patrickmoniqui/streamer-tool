@@ -23,6 +23,10 @@ interface Env extends DancefloorEnv {
   TWITCH_SESSION_SECRET?: string;
   TWITCH_SESSION_TTL_SECONDS?: string;
   TWITCH_SUCCESS_REDIRECT_URL?: string;
+  // Secret: Discord webhook that receives error-spike alerts. Unset = no alerts.
+  DISCORD_ALERT_WEBHOOK_URL?: string;
+  // Optional link to the admin page, added to alerts.
+  ADMIN_DASHBOARD_URL?: string;
 }
 
 interface NormalizedNamedValue {
@@ -2009,6 +2013,12 @@ async function runOpsCron(env: Env, scheduledTime: number): Promise<void> {
     }
 
     const results = await Promise.allSettled(tasks);
+
+    // After the flush and health checks, so the alert sees this minute's numbers.
+    if (minute % ALERT_EVERY_MINUTES === 0) {
+      results.push(...(await Promise.allSettled([runAlertCheck(env, db, scheduledTime)])));
+    }
+
     const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
 
     if (failure) {
@@ -2050,6 +2060,338 @@ function addOutcome(target: OutcomeCounts, outcome: string, count: number): void
   else if (outcome === '5xx') target.server5xx += count;
   else if (outcome === 'stale') target.stale += count;
   else if (outcome === 'network') target.network += count;
+}
+
+// ---------------------------------------------------------------------------
+// Discord alerts: every few minutes the cron looks at the last ALERT_WINDOW_MS
+// of traffic and posts to DISCORD_ALERT_WEBHOOK_URL when something crosses a
+// threshold, again as a reminder while it lasts, and once when it clears.
+// ---------------------------------------------------------------------------
+
+const ALERT_EVERY_MINUTES = 5;
+const ALERT_WINDOW_MS = 10 * 60_000;
+const ALERT_REMINDER_MS = 2 * 60 * 60_000;
+const ALERT_THRESHOLDS = {
+  /** Worker 5xx: at least this many, and at least this share of requests. */
+  server5xx: { min: 5, share: 0.05 },
+  /** 429s the Worker sent to users. */
+  rateLimited: { min: 10 },
+  /** NHL/ESPN calls refused (429/5xx) or unreachable. */
+  upstream: { min: 10 },
+  /** Health checks failing in a row before alerting. */
+  healthFailures: 2,
+};
+
+interface ActiveAlert {
+  title: string;
+  detail: string;
+  since: number;
+  lastSentAt: number;
+}
+
+interface AlertState {
+  active: Record<string, ActiveAlert>;
+  lastCheckAt: number;
+  lastSentAt: number | null;
+  lastError: string | null;
+}
+
+interface AlertFinding {
+  key: string;
+  title: string;
+  detail: string;
+}
+
+function isAlertingConfigured(env: Env): boolean {
+  const url = env.DISCORD_ALERT_WEBHOOK_URL?.trim() ?? '';
+  // localhost is accepted so the alerts can be tried against a mock under `wrangler dev`.
+  return (
+    /^https:\/\/(?:[a-z]+\.)?discord(?:app)?\.com\/api\/webhooks\//.test(url) ||
+    /^http:\/\/(?:localhost|127\.0\.0\.1):\d+\//.test(url)
+  );
+}
+
+async function readAlertState(db: D1Database): Promise<AlertState> {
+  const row = await db.prepare("SELECT value FROM ops_state WHERE key = 'alerts'").first<{ value: string }>();
+  const empty: AlertState = { active: {}, lastCheckAt: 0, lastSentAt: null, lastError: null };
+
+  try {
+    return row ? { ...empty, ...(JSON.parse(row.value) as Partial<AlertState>) } : empty;
+  } catch {
+    return empty;
+  }
+}
+
+async function writeAlertState(db: D1Database, state: AlertState, now: number): Promise<void> {
+  await db
+    .prepare(
+      `
+        INSERT INTO ops_state (key, value, updated_at) VALUES ('alerts', ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+      `,
+    )
+    .bind(JSON.stringify(state), now)
+    .run();
+}
+
+function describeShare(part: number, whole: number): string {
+  return whole > 0 ? ` (${Math.round((part / whole) * 100)}% of ${whole.toLocaleString('en-US')} requests)` : '';
+}
+
+/** Looks at the last ALERT_WINDOW_MS and returns everything over a threshold. */
+async function findAlertProblems(db: D1Database, now: number): Promise<AlertFinding[]> {
+  const since = now - ALERT_WINDOW_MS;
+  const [byRoute, health] = await db.batch<Record<string, unknown>>([
+    db
+      .prepare(
+        `
+          SELECT route, outcome, SUM(count) AS count
+          FROM request_stats
+          WHERE bucket >= ?
+          GROUP BY route, outcome
+        `,
+      )
+      .bind(since),
+    db
+      .prepare(
+        `
+          SELECT check_name, ok, status_code, detail
+          FROM health_checks
+          WHERE checked_at >= ?
+          ORDER BY checked_at DESC
+        `,
+      )
+      .bind(now - (ALERT_THRESHOLDS.healthFailures + 1) * HEALTH_CHECK_EVERY_MINUTES * 60_000),
+  ]);
+
+  const worker = emptyOutcomes();
+  const upstream = new Map<string, OutcomeCounts>();
+  const worst5xxRoutes = new Map<string, number>();
+  const worst429Routes = new Map<string, number>();
+
+  for (const row of byRoute.results ?? []) {
+    const route = String(row.route);
+    const outcome = String(row.outcome);
+    const count = getCount(row.count);
+
+    if (route.startsWith('upstream:')) {
+      const source = route.slice('upstream:'.length);
+      const counts = upstream.get(source) ?? emptyOutcomes();
+      addOutcome(counts, outcome, count);
+      upstream.set(source, counts);
+      continue;
+    }
+
+    addOutcome(worker, outcome, count);
+    if (outcome === '5xx') worst5xxRoutes.set(route, (worst5xxRoutes.get(route) ?? 0) + count);
+    if (outcome === '429') worst429Routes.set(route, (worst429Routes.get(route) ?? 0) + count);
+  }
+
+  const topRoutes = (routes: Map<string, number>) =>
+    [...routes.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([route, count]) => `${route} ${count}`)
+      .join(', ');
+
+  const minutes = Math.round(ALERT_WINDOW_MS / 60_000);
+  const findings: AlertFinding[] = [];
+
+  if (
+    worker.server5xx >= ALERT_THRESHOLDS.server5xx.min &&
+    worker.server5xx >= worker.requests * ALERT_THRESHOLDS.server5xx.share
+  ) {
+    findings.push({
+      key: '5xx',
+      title: 'Server errors (5xx)',
+      detail: `${worker.server5xx} in the last ${minutes} min${describeShare(worker.server5xx, worker.requests)}. Routes: ${topRoutes(worst5xxRoutes)}.`,
+    });
+  }
+
+  if (worker.rateLimited >= ALERT_THRESHOLDS.rateLimited.min) {
+    findings.push({
+      key: '429',
+      title: 'Users rate limited (429)',
+      detail: `${worker.rateLimited} in the last ${minutes} min${describeShare(worker.rateLimited, worker.requests)}. Routes: ${topRoutes(worst429Routes)}.`,
+    });
+  }
+
+  for (const [source, counts] of upstream) {
+    const refused = counts.rateLimited + counts.server5xx + counts.network;
+
+    if (refused >= ALERT_THRESHOLDS.upstream.min) {
+      const parts = [
+        counts.rateLimited ? `${counts.rateLimited} × 429` : '',
+        counts.server5xx ? `${counts.server5xx} × 5xx` : '',
+        counts.network ? `${counts.network} unreachable` : '',
+      ].filter(Boolean);
+      findings.push({
+        key: `upstream:${source}`,
+        title: `${source.toUpperCase()} API failing`,
+        detail: `${refused} of ${counts.requests} calls failed in the last ${minutes} min (${parts.join(', ')}). Overlays are showing cached scores or none.`,
+      });
+    }
+  }
+
+  const healthByCheck = new Map<string, Array<Record<string, unknown>>>();
+  for (const row of health.results ?? []) {
+    const name = String(row.check_name);
+    healthByCheck.set(name, [...(healthByCheck.get(name) ?? []), row]);
+  }
+
+  for (const [name, rows] of healthByCheck) {
+    const latest = rows.slice(0, ALERT_THRESHOLDS.healthFailures);
+
+    if (latest.length === ALERT_THRESHOLDS.healthFailures && latest.every((row) => getCount(row.ok) === 0)) {
+      const reason = latest[0].detail ? String(latest[0].detail) : `HTTP ${latest[0].status_code ?? '?'}`;
+      findings.push({
+        key: `health:${name}`,
+        title: `Health check down: ${name}`,
+        detail: `Failed the last ${latest.length} checks (${reason}).`,
+      });
+    }
+  }
+
+  return findings;
+}
+
+const DISCORD_COLORS = { problem: 0xd9534f, reminder: 0xd28e05, resolved: 0x00a888, test: 0x338ced };
+
+async function postDiscordAlert(
+  env: Env,
+  embeds: Array<{ title: string; description: string; color: number }>,
+): Promise<void> {
+  const dashboardUrl = env.ADMIN_DASHBOARD_URL?.trim();
+  const response = await fetch(env.DISCORD_ALERT_WEBHOOK_URL!.trim(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      username: 'Stream tools monitor',
+      allowed_mentions: { parse: [] },
+      // Discord allows 10 embeds per message.
+      embeds: embeds.slice(0, 10).map((embed, index) => ({
+        ...embed,
+        description: embed.description.slice(0, 1500),
+        ...(dashboardUrl && index === 0 ? { url: dashboardUrl } : {}),
+        timestamp: new Date().toISOString(),
+      })),
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  await response.body?.cancel();
+
+  if (!response.ok) {
+    throw new Error(`Discord answered HTTP ${response.status}`);
+  }
+}
+
+/** Compares what is wrong now with what was already reported, and tells Discord about the difference. */
+async function runAlertCheck(env: Env, db: D1Database, now: number): Promise<void> {
+  if (!isAlertingConfigured(env)) {
+    return;
+  }
+
+  const state = await readAlertState(db);
+  const findings = await findAlertProblems(db, now);
+  const current = new Set(findings.map((finding) => finding.key));
+  const embeds: Array<{ title: string; description: string; color: number }> = [];
+  const nextActive: Record<string, ActiveAlert> = {};
+
+  for (const finding of findings) {
+    const previous = state.active[finding.key];
+
+    if (!previous) {
+      embeds.push({ title: `🔴 ${finding.title}`, description: finding.detail, color: DISCORD_COLORS.problem });
+      nextActive[finding.key] = { ...finding, since: now, lastSentAt: now };
+    } else if (now - previous.lastSentAt >= ALERT_REMINDER_MS) {
+      const minutes = Math.round((now - previous.since) / 60_000);
+      embeds.push({
+        title: `🟠 Still happening: ${finding.title}`,
+        description: `${finding.detail}\nOngoing for ${minutes} min.`,
+        color: DISCORD_COLORS.reminder,
+      });
+      nextActive[finding.key] = { ...previous, title: finding.title, detail: finding.detail, lastSentAt: now };
+    } else {
+      nextActive[finding.key] = { ...previous, title: finding.title, detail: finding.detail };
+    }
+  }
+
+  for (const [key, previous] of Object.entries(state.active)) {
+    if (!current.has(key)) {
+      const minutes = Math.max(1, Math.round((now - previous.since) / 60_000));
+      embeds.push({
+        title: `🟢 Resolved: ${previous.title}`,
+        description: `Back to normal after about ${minutes} min.`,
+        color: DISCORD_COLORS.resolved,
+      });
+    }
+  }
+
+  let sendError: string | null = null;
+
+  if (embeds.length) {
+    try {
+      await postDiscordAlert(env, embeds);
+    } catch (error) {
+      sendError = error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  // If Discord refused, keep the old state so the same alerts are retried next time.
+  await writeAlertState(
+    db,
+    sendError
+      ? { ...state, lastCheckAt: now, lastError: sendError }
+      : {
+          active: nextActive,
+          lastCheckAt: now,
+          lastSentAt: embeds.length ? now : state.lastSentAt,
+          lastError: null,
+        },
+    now,
+  );
+
+}
+
+/** Admin-only: POST sends a test message so the webhook can be checked from the dashboard. */
+async function handleAlertTest(request: Request, env: Env): Promise<Response> {
+  const headers = buildAnalyticsCorsHeaders();
+  headers.set('Cache-Control', 'no-store');
+
+  if (request.method !== 'POST') {
+    return new Response('Method not allowed', { status: 405, headers });
+  }
+
+  const access = await getAnalyticsAccess(request, env);
+
+  if (!access.ok) {
+    return jsonResponse({ error: access.error }, headers, access.status);
+  }
+
+  if (!isAlertingConfigured(env)) {
+    return jsonResponse(
+      { error: 'DISCORD_ALERT_WEBHOOK_URL is not set on the Worker.' },
+      headers,
+      409,
+    );
+  }
+
+  try {
+    await postDiscordAlert(env, [
+      {
+        title: '🔵 Test alert',
+        description: 'Discord alerts are working. You will get a message here when errors spike or a health check goes down.',
+        color: DISCORD_COLORS.test,
+      },
+    ]);
+    return jsonResponse({ ok: true }, headers);
+  } catch (error) {
+    return jsonResponse(
+      { error: error instanceof Error ? error.message : 'Discord did not accept the message.' },
+      headers,
+      502,
+    );
+  }
 }
 
 /** Errors users hit: Worker responses, upstream API refusals and what overlays report. */
@@ -2335,6 +2677,7 @@ async function handleAnalyticsDashboard(request: Request, env: Env): Promise<Res
     }
 
     const live = await fetchLiveOverlaySummary(db);
+    const alertState = await readAlertState(db);
     const totalsByCheck = new Map((healthTotals.results ?? []).map((row) => [String(row.check_name), row]));
     const recentByCheck = new Map<string, Array<{ t: number; ok: boolean; latencyMs: number }>>();
 
@@ -2359,6 +2702,15 @@ async function handleAnalyticsDashboard(request: Request, env: Env): Promise<Res
         lastSampleAt: getCount(lastSample.results?.[0]?.last_sample) || null,
         cron,
         errors,
+        alerts: {
+          configured: isAlertingConfigured(env),
+          intervalMinutes: ALERT_EVERY_MINUTES,
+          windowMs: ALERT_WINDOW_MS,
+          active: Object.entries(alertState.active).map(([key, alert]) => ({ key, ...alert })),
+          lastCheckAt: alertState.lastCheckAt || null,
+          lastSentAt: alertState.lastSentAt,
+          lastError: alertState.lastError,
+        },
         concurrency: {
           series: (series.results ?? []).map((row) => ({
             t: getCount(row.t),
@@ -3855,6 +4207,10 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
 
     if (url.pathname === '/api/analytics/dashboard') {
       return handleAnalyticsDashboard(request, env);
+    }
+
+    if (url.pathname === '/api/analytics/alerts/test') {
+      return handleAlertTest(request, env);
     }
 
     if (url.pathname === '/api/analytics/access') {

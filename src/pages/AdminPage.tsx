@@ -3,7 +3,9 @@ import {
   fetchAnalyticsSummary,
   fetchOpsDashboard,
   getStoredAdminToken,
+  sendTestAlert,
   storeAdminToken,
+  type AlertStatus,
   type AnalyticsBreakdownEntry,
   type AnalyticsSummary,
   type DashboardRange,
@@ -158,6 +160,101 @@ function HealthStrip({ recent }: { recent: HealthCheckSummary['recent'] }) {
           title={`${new Date(cell.t).toLocaleString()} · ${cell.ok ? 'OK' : 'Failed'} · ${cell.latencyMs} ms`}
         />
       ))}
+    </div>
+  );
+}
+
+function AlertsCard({
+  alerts,
+  credential,
+  now,
+}: {
+  alerts: AlertStatus | undefined;
+  credential: string;
+  now: number;
+}) {
+  const [testState, setTestState] = useState<{ sending: boolean; message: string | null; ok: boolean }>({
+    sending: false,
+    message: null,
+    ok: true,
+  });
+
+  async function sendTest() {
+    setTestState({ sending: true, message: null, ok: true });
+    try {
+      await sendTestAlert(credential);
+      setTestState({ sending: false, message: 'Sent. Check your Discord channel.', ok: true });
+    } catch (testError) {
+      setTestState({
+        sending: false,
+        message: testError instanceof Error ? testError.message : 'Test alert failed.',
+        ok: false,
+      });
+    }
+  }
+
+  const windowMinutes = alerts ? Math.round(alerts.windowMs / 60_000) : 10;
+
+  return (
+    <div className="ops-card">
+      <div className="ops-alerts-head">
+        <h3 className="ops-card-title">Discord alerts</h3>
+        <StatusBadge
+          status={!alerts ? 'unknown' : !alerts.configured ? 'unknown' : alerts.lastError ? 'warning' : 'good'}
+          label={!alerts ? 'Unknown' : !alerts.configured ? 'Off' : alerts.lastError ? 'Not delivering' : 'On'}
+        />
+      </div>
+
+      {alerts && !alerts.configured ? (
+        <p className="ops-muted">
+          Off. Create a webhook in your Discord channel (Edit channel → Integrations → Webhooks), then run{' '}
+          <code>npx wrangler secret put DISCORD_ALERT_WEBHOOK_URL</code> in <code>worker/</code> and paste its URL.
+        </p>
+      ) : (
+        <p className="ops-muted">
+          Every {alerts?.intervalMinutes ?? 5} minutes the Worker checks the last {windowMinutes} minutes and posts
+          when 5xx errors, 429s or NHL/ESPN failures spike or a health check fails twice in a row, a reminder every 2
+          hours while it lasts, and a message when it clears.
+        </p>
+      )}
+
+      {alerts?.lastError ? (
+        <p className="ops-muted">
+          <StatusIcon status="warning" /> Last alert was not delivered: {alerts.lastError}. It will be retried.
+        </p>
+      ) : null}
+
+      {alerts?.active.length ? (
+        <ul className="ops-alert-list">
+          {alerts.active.map((alert) => (
+            <li key={alert.key}>
+              <StatusIcon status="warning" /> <strong>{alert.title}</strong>, started {formatAge(alert.since, now)}.{' '}
+              {alert.detail}
+            </li>
+          ))}
+        </ul>
+      ) : alerts?.configured ? (
+        <p className="ops-muted">
+          <StatusIcon status="good" /> Nothing alerting right now.
+        </p>
+      ) : null}
+
+      <div className="ops-alerts-foot">
+        <button
+          className="secondary-button"
+          type="button"
+          onClick={() => void sendTest()}
+          disabled={!alerts?.configured || testState.sending}
+        >
+          {testState.sending ? 'Sending…' : 'Send test alert'}
+        </button>
+        <span className="ops-footnote" role="status">
+          {testState.message ??
+            (alerts?.configured
+              ? `Checked ${formatAge(alerts.lastCheckAt, now)} · last message ${formatAge(alerts.lastSentAt, now)}`
+              : '')}
+        </span>
+      </div>
     </div>
   );
 }
@@ -345,6 +442,10 @@ export function AdminPage() {
     } else if (cronStale) {
       raise('warning', `The every-minute job stopped. It last ran ${formatAge(cron.lastRunAt, now)}.`);
     }
+  }
+
+  if (dashboard?.alerts?.lastError) {
+    raise('warning', `A Discord alert could not be delivered: ${dashboard.alerts.lastError}.`);
   }
 
   const recentErrors = dashboard?.errors?.recent;
@@ -705,6 +806,8 @@ export function AdminPage() {
             </p>
           )}
         </div>
+
+        <AlertsCard alerts={dashboard?.alerts} credential={credential} now={now} />
       </section>
 
       <ErrorsSection

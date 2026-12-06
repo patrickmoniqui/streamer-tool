@@ -872,3 +872,37 @@
     grid-column: 1 / -1;
   }
 }
+
+/* ---- Discord alerts card ---- */
+.ops-alerts-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.ops-alerts-head .ops-card-title {
+  margin: 0 !important;
+}
+
+.ops-alert-list {
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+  font-size: 0.9rem;
+}
+
+.ops-alerts-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.ops-alerts-foot .ops-footnote {
+  margin: 0;
+}

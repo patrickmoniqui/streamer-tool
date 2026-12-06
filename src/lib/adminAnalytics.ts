@@ -166,6 +166,16 @@ export interface CronState {
   durationMs: number;
 }
 
+export interface AlertStatus {
+  configured: boolean;
+  intervalMinutes: number;
+  windowMs: number;
+  active: Array<{ key: string; title: string; detail: string; since: number; lastSentAt: number }>;
+  lastCheckAt: number | null;
+  lastSentAt: number | null;
+  lastError: string | null;
+}
+
 export interface OpsDashboard {
   generatedAt: number;
   range: DashboardRange;
@@ -176,6 +186,7 @@ export interface OpsDashboard {
   lastSampleAt: number | null;
   cron?: CronState | null;
   errors?: ErrorSummary;
+  alerts?: AlertStatus;
   concurrency: {
     series: ConcurrencyPoint[];
     peak: { overlays: number; owners: number; at: number } | null;
@@ -215,6 +226,20 @@ export async function fetchOpsDashboard(
   }
 
   return body;
+}
+
+/** Sends a test message to the Discord alert webhook. Throws with the Worker's reason on failure. */
+export async function sendTestAlert(token: string): Promise<void> {
+  const response = await fetch(`${getApiBaseUrl()}/analytics/alerts/test`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token.trim()}`, Accept: 'application/json' },
+    credentials: 'omit',
+  });
+  const body = (await response.json().catch(() => null)) as { error?: string } | null;
+
+  if (!response.ok) {
+    throw new Error(body?.error ?? `Test alert failed with ${response.status}.`);
+  }
 }
 
 /** Asks the Worker whether this Twitch token belongs to an admin account. */
