@@ -10,6 +10,7 @@ interface SelectedScoreboardCardProps {
   selectedGame: NhlGame | null;
   selectedGames: NhlGame[];
   previousGame?: NhlGame | null;
+  nextGame?: NhlGame | null;
   showClock: boolean;
   muted: boolean;
   style: OverlayConfig['style'];
@@ -17,6 +18,10 @@ interface SelectedScoreboardCardProps {
   goalAnimation: OverlayConfig['goalAnimation'];
   showCredit: boolean;
   debugGoalFlash?: {
+    key: number;
+    alignment: 'away' | 'home';
+  } | null;
+  debugPenalty?: {
     key: number;
     alignment: 'away' | 'home';
   } | null;
@@ -29,6 +34,7 @@ export function SelectedScoreboardCard({
   selectedGame,
   selectedGames,
   previousGame = null,
+  nextGame = null,
   showClock,
   muted,
   style,
@@ -36,6 +42,7 @@ export function SelectedScoreboardCard({
   goalAnimation,
   showCredit,
   debugGoalFlash = null,
+  debugPenalty = null,
   className,
   emptyLabel,
 }: SelectedScoreboardCardProps) {
@@ -84,6 +91,7 @@ export function SelectedScoreboardCard({
     <ScoreboardCard
       game={compactGame}
       previousGame={previousGame}
+      nextGame={compactGame?.id === selectedGame?.id ? nextGame : null}
       showClock={showClock}
       muted={muted}
       style={style}
@@ -91,6 +99,7 @@ export function SelectedScoreboardCard({
       goalAnimation={goalAnimation}
       showCredit={showCredit}
       debugGoalFlash={debugGoalFlash}
+      debugPenalty={debugPenalty}
       className={className}
       emptyLabel={emptyLabel}
     />

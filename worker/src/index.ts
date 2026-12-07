@@ -4170,6 +4170,11 @@ async function proxyRequest(request: Request, env: Env, ctx: ExecutionContext): 
     pathname = pathname.replace(/^\/nhl/, '');
   }
 
+  const penaltiesMatch = pathname.match(/^\/penalties\/(\d{6,12})$/);
+  if (penaltiesMatch) {
+    return handleNhlPenalties(penaltiesMatch[1], ctx);
+  }
+
   if (!pathname.startsWith('/score/') && !pathname.startsWith('/schedule/')) {
     return new Response(JSON.stringify({ error: 'Not found' }), {
       status: 404,
@@ -4269,6 +4274,97 @@ async function proxyRequest(request: Request, env: Env, ctx: ExecutionContext): 
   ]);
 
   return proxiedResponse;
+}
+
+const PENALTIES_CACHE_SECONDS = 15;
+
+interface LandingPenaltyPerson {
+  firstName?: { default?: string };
+  lastName?: { default?: string };
+  sweaterNumber?: number;
+}
+
+function summarizePenaltyPerson(person: LandingPenaltyPerson | undefined) {
+  const lastName = person?.lastName?.default;
+  if (!lastName) return null;
+  const firstName = person?.firstName?.default ?? '';
+  return {
+    name: firstName ? `${firstName.charAt(0)}. ${lastName}` : lastName,
+    number: typeof person?.sweaterNumber === 'number' ? person.sweaterNumber : null,
+  };
+}
+
+/**
+ * Trimmed penalty list for one NHL game, read from the gamecenter landing feed.
+ * The overlay asks for it only when a power play starts, and it is cached briefly
+ * per data center, so it adds roughly one NHL call per penalty.
+ */
+async function handleNhlPenalties(gameId: string, ctx: ExecutionContext): Promise<Response> {
+  const headers = buildPublicCorsHeaders();
+  headers.set('Content-Type', 'application/json; charset=utf-8');
+  headers.set('Cache-Control', `public, max-age=${PENALTIES_CACHE_SECONDS}`);
+  const cache = caches.default;
+  const cacheKey = new Request(`${NHL_API_BASE}/gamecenter/${gameId}/landing?__penalties=1`, { method: 'GET' });
+  const cached = await cache.match(cacheKey);
+
+  if (cached) {
+    headers.set('X-Proxy-Cache', 'HIT');
+    return new Response(cached.body, { status: 200, headers });
+  }
+
+  let landing: {
+    summary?: {
+      penalties?: Array<{
+        periodDescriptor?: { number?: number; periodType?: string };
+        penalties?: Array<{
+          timeInPeriod?: string;
+          type?: string;
+          duration?: number;
+          descKey?: string;
+          teamAbbrev?: { default?: string };
+          committedByPlayer?: LandingPenaltyPerson;
+          drawnBy?: LandingPenaltyPerson;
+          servedBy?: { default?: string };
+        }>;
+      }>;
+    };
+  };
+
+  try {
+    const upstream = await fetch(`${NHL_API_BASE}/gamecenter/${gameId}/landing`, {
+      headers: { Accept: 'application/json' },
+    });
+    countRequest('upstream:nhl', getUpstreamOutcome(upstream.status));
+    if (!upstream.ok) {
+      return new Response(JSON.stringify({ error: 'NHL data temporarily unavailable' }), {
+        status: upstream.status === 404 ? 404 : 503,
+        headers,
+      });
+    }
+    landing = await upstream.json();
+  } catch {
+    countRequest('upstream:nhl', 'network');
+    return new Response(JSON.stringify({ error: 'NHL data temporarily unavailable' }), { status: 503, headers });
+  }
+
+  const penalties = (landing.summary?.penalties ?? []).flatMap((period) =>
+    (period.penalties ?? []).map((penalty) => ({
+      period: period.periodDescriptor?.number ?? null,
+      periodType: period.periodDescriptor?.periodType ?? null,
+      timeInPeriod: penalty.timeInPeriod ?? null,
+      type: penalty.type ?? null,
+      duration: typeof penalty.duration === 'number' ? penalty.duration : null,
+      desc: penalty.descKey ?? null,
+      team: penalty.teamAbbrev?.default ?? null,
+      player: summarizePenaltyPerson(penalty.committedByPlayer),
+      drawnBy: summarizePenaltyPerson(penalty.drawnBy),
+      servedBy: penalty.servedBy?.default ?? null,
+    })),
+  );
+  const body = JSON.stringify({ gameId: Number(gameId), penalties });
+  ctx.waitUntil(cache.put(cacheKey, new Response(body, { headers })));
+  headers.set('X-Proxy-Cache', 'MISS');
+  return new Response(body, { status: 200, headers });
 }
 
 function upstreamUnavailable(pathname: string): Response {

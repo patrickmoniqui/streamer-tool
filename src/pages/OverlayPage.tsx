@@ -9,7 +9,7 @@ import {
 import { fetchPublicGameScoreProfile } from '../lib/gameScoreProfile';
 import { mergeConfigOverrides, parseConfig, parseConfigOverrides } from '../lib/urlState';
 import { useOverlayData } from '../lib/useOverlayData';
-import { findPreviousFinalGame } from '../lib/gameSelection';
+import { findNextGame, findPreviousFinalGame } from '../lib/gameSelection';
 
 export function OverlayPage() {
   const [config, setConfig] = useState(() => parseConfig(window.location.search));
@@ -25,12 +25,22 @@ export function OverlayPage() {
   );
   const { data, error } = useOverlayData(config);
   const previousGame = findPreviousFinalGame(data.selectedGame, data.games);
+  const nextGame = findNextGame(data.selectedGame, data.games, config.teams);
   // `?debugGoal=away|home` replays a goal (with scorer card) once a game loads.
   const debugGoalAlignment = useMemo((): 'away' | 'home' | null => {
     const value = new URLSearchParams(window.location.search).get('debugGoal')?.toLowerCase();
     return value === 'away' || value === 'home' ? value : null;
   }, []);
+  // `?debugPenalty=away|home` shows a sample penalty card on that team.
+  const debugPenaltyAlignment = useMemo((): 'away' | 'home' | null => {
+    const value = new URLSearchParams(window.location.search).get('debugPenalty')?.toLowerCase();
+    return value === 'away' || value === 'home' ? value : null;
+  }, []);
   const hasGame = Boolean(data.selectedGame ?? data.selectedGames[0]);
+  const debugPenalty = useMemo(
+    () => (debugPenaltyAlignment && hasGame ? { key: Date.now(), alignment: debugPenaltyAlignment } : null),
+    [debugPenaltyAlignment, hasGame],
+  );
   const debugGoalFlash = useMemo(
     () => (debugGoalAlignment && hasGame ? { key: Date.now(), alignment: debugGoalAlignment } : null),
     [debugGoalAlignment, hasGame],
@@ -90,6 +100,7 @@ export function OverlayPage() {
           selectedGame={data.selectedGame}
           selectedGames={data.selectedGames}
           previousGame={previousGame}
+          nextGame={nextGame}
           showClock={config.showClock}
           muted={config.muted}
           style={config.style}
@@ -97,6 +108,7 @@ export function OverlayPage() {
           goalAnimation={config.goalAnimation}
           showCredit
           debugGoalFlash={debugGoalFlash}
+          debugPenalty={debugPenalty}
           className="overlay-card"
         />
       )}

@@ -12,6 +12,8 @@ const UPCOMING_STATES = new Set(['PRE', 'FUT']);
 const FINAL_STATES = new Set(['FINAL', 'OFF']);
 const MAX_MULTI_GAMES = 4;
 const LIVE_REFRESH_SECONDS = 3;
+/** A finished game stays on screen until the next one is this close. */
+export const NEXT_GAME_TAKEOVER_MS = 60 * 60_000;
 const LIVE_STATE_PRIORITY: Record<string, number> = {
   CRIT: 2,
   LIVE: 1,
@@ -232,14 +234,25 @@ export function buildGameSelection(
   const upcomingGames = filteredGames
     .filter((game) => isUpcomingGame(game) || getStartMs(game) >= now)
     .sort((a, b) => comparePriority(a, b) || compareAscending(a, b));
-
-  if (upcomingGames.length) {
-    return buildSelection('single', [upcomingGames[0]]);
-  }
-
   const finalGames = filteredGames
     .filter(isFinalGame)
     .sort((a, b) => comparePriority(a, b) || compareDescending(a, b));
+  const nextGame = upcomingGames[0];
+  const lastFinal = finalGames[0];
+
+  // Keep the last final score up until an hour before the next game.
+  if (
+    lastFinal &&
+    nextGame &&
+    getStartMs(lastFinal) < getStartMs(nextGame) &&
+    getStartMs(nextGame) - now > NEXT_GAME_TAKEOVER_MS
+  ) {
+    return buildSelection('single', [lastFinal]);
+  }
+
+  if (nextGame) {
+    return buildSelection('single', [nextGame]);
+  }
 
   if (finalGames.length) {
     return buildSelection('single', [finalGames[0]]);
@@ -268,6 +281,36 @@ export function getRefreshInterval(
   }
 
   return Math.max(MIN_REFRESH_SECONDS, refreshSeconds) * 1_000;
+}
+
+/**
+ * The next game for the teams in a finished game: the followed teams when the
+ * streamer picked some, otherwise either team.
+ */
+export function findNextGame(
+  game: NhlGame | null,
+  games: NhlGame[],
+  followedTeams: string[] = [],
+): NhlGame | null {
+  if (!game || !isFinalGame(game)) {
+    return null;
+  }
+
+  const gameTeams = [game.awayTeam.abbrev, game.homeTeam.abbrev];
+  const followed = gameTeams.filter((team) => followedTeams.includes(team));
+  const teams = new Set(followed.length ? followed : gameTeams);
+
+  return (
+    games
+      .filter(
+        (candidate) =>
+          candidate.id !== game.id &&
+          !isFinalGame(candidate) &&
+          getStartMs(candidate) > getStartMs(game) &&
+          (teams.has(candidate.awayTeam.abbrev) || teams.has(candidate.homeTeam.abbrev)),
+      )
+      .sort(compareAscending)[0] ?? null
+  );
 }
 
 export function findPreviousFinalGame(

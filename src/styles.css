@@ -3039,6 +3039,12 @@ body.globe-transparent-shell {
 
 .scoreboard-card[data-style="minimal"][data-layout="compact"] .compact-meta-series {
   color: rgba(255, 255, 255, 0.58);
+  letter-spacing: 0.05em;
+}
+
+/* The narrowest middle section: the time alone under "FINAL". */
+.scoreboard-card[data-style="minimal"][data-layout="compact"] .compact-next-label {
+  display: none;
 }
 
 .scoreboard-card[data-style="minimal"][data-layout="compact"] .compact-team-copy {
@@ -3499,4 +3505,132 @@ body.globe-transparent-shell {
 
 .advanced-options-body > :first-child {
   margin-top: 16px;
+}
+
+/* Penalty card: the scorer card, shown straight away and for a shorter time. */
+.goal-flash-scorer.goal-flash-penalty {
+  --goal-scorer-delay: 0ms;
+  --goal-scorer-end: 9s;
+}
+
+.goal-flash-penalty .goal-flash-scorer-initials {
+  font-size: 1.1rem;
+}
+
+/* Power play / empty net, inside the team's own row; the scorebug keeps its size. */
+.team-situation {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+  animation: situation-in 0.45s cubic-bezier(0.16, 0.72, 0.24, 1) both;
+}
+
+.scoreboard-card .team-situation .team-situation-pill {
+  min-width: 0;
+  border-radius: 0;
+  padding: 2px 8px;
+  font-size: 0.72rem;
+  letter-spacing: 0.12em;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.team-situation-clock {
+  font-family: "Barlow Condensed", "Arial Narrow", sans-serif;
+  font-size: 1.15rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  line-height: 1;
+}
+
+.team-situation-empty-net .team-situation-pill {
+  animation: situation-pulse 1.6s ease-in-out infinite;
+}
+
+/* Draining line along the bottom edge of the row (or compact team half). */
+.situation-track {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 3px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.08);
+  pointer-events: none;
+}
+
+.scorebug-row .situation-track {
+  left: 5px;
+}
+
+.compact-team {
+  position: relative;
+}
+
+.compact-team .situation-track {
+  height: 2px;
+}
+
+.compact-team-home .situation-fill {
+  transform-origin: right center;
+}
+
+.situation-fill {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--broadcast-red), var(--broadcast-red-strong));
+  transform-origin: left center;
+  transition: transform 1s linear;
+}
+
+/* Compact: square red banner under the game clock. */
+.compact-situation {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 7px;
+  border-radius: 0;
+  background: linear-gradient(180deg, var(--broadcast-red-strong), var(--broadcast-red));
+  color: #fff;
+  font-family: "Barlow Condensed", "Arial Narrow", sans-serif;
+  font-size: 0.72rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.1em;
+  line-height: 1.1;
+  white-space: nowrap;
+  animation: situation-in 0.45s cubic-bezier(0.16, 0.72, 0.24, 1) both;
+}
+
+.compact-situation-empty-net {
+  animation: situation-pulse 1.6s ease-in-out infinite;
+}
+
+.compact-situation-clock {
+  letter-spacing: 0.04em;
+}
+
+@keyframes situation-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes situation-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.55;
+  }
 }

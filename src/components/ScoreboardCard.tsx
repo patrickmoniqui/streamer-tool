@@ -8,6 +8,23 @@ import {
 } from '../lib/format';
 import { isFinalGame, isLiveGame, isUpcomingGame } from '../lib/gameSelection';
 import { useCreditReveal } from '../lib/useCreditReveal';
+import {
+  getCompactFacts,
+  getCompactNextGame,
+  getLastGoalLine,
+  getNextGameLine,
+  getSituationInfo,
+  getTeamFacts,
+  type SituationInfo,
+  getTvLine,
+} from '../lib/gameExtras';
+import {
+  PENALTY_ALERT_DURATION_MS,
+  usePenaltyAlert,
+  type PenaltyAlertState,
+} from '../lib/usePenaltyAlert';
+import { PenaltyAlert } from './PenaltyAlert';
+import { CompactSituation, CompactSituationTrack, RowSituation } from './SituationBar';
 import { ScorebugCreditWatermark } from './ScorebugCreditWatermark';
 import { GoalFlash, type GoalFlashState } from './GoalFlash';
 import {
@@ -27,6 +44,8 @@ import type {
 interface ScoreboardCardProps {
   game: NhlGame | null;
   previousGame?: NhlGame | null;
+  /** While a final score is up: the team's next game. */
+  nextGame?: NhlGame | null;
   showClock: boolean;
   muted: boolean;
   style: OverlayStyle;
@@ -37,12 +56,38 @@ interface ScoreboardCardProps {
     key: number;
     alignment: 'away' | 'home';
   } | null;
+  /** `?debugPenalty=away|home`: shows a sample penalty card once. */
+  debugPenalty?: {
+    key: number;
+    alignment: 'away' | 'home';
+  } | null;
   className?: string;
   emptyLabel?: string;
 }
 
 const UPCOMING_DETAIL_ROTATION_MS = 10_000;
 const UPCOMING_COUNTDOWN_ROTATION_MS = 30_000;
+const FOOTER_ROTATION_MS = 8_000;
+
+/** Cycles through footer lines (series, last goal, TV) when there is more than one. */
+function useRotatingLine(lines: string[]): string | null {
+  const [index, setIndex] = useState(0);
+  const signature = lines.join('|');
+
+  useEffect(() => {
+    setIndex(0);
+    if (lines.length < 2) {
+      return;
+    }
+    const intervalId = window.setInterval(() => {
+      setIndex((current) => current + 1);
+    }, FOOTER_ROTATION_MS);
+    return () => window.clearInterval(intervalId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signature]);
+
+  return lines.length ? lines[index % lines.length] : null;
+}
 
 function getTeamName(team: TeamRecord): string {
   return (team.commonName?.default ?? team.abbrev).toUpperCase();
@@ -73,14 +118,23 @@ function TeamRow({
   score,
   alignment,
   sport,
+  facts = [],
+  situation = null,
+  clockRunning = false,
 }: {
   team: TeamRecord;
   score: number;
   alignment: 'away' | 'home';
   sport?: NhlGame['sport'];
+  facts?: string[];
+  situation?: SituationInfo | null;
+  clockRunning?: boolean;
 }) {
   const logo = getTeamLogo(team);
-  const location = getTeamLocation(team);
+  // During a power play the small line gives the skater count instead of shots.
+  const location = [getTeamLocation(team), ...(situation?.strength ? [situation.strength] : facts)]
+    .filter(Boolean)
+    .join(' • ');
   const name = getTeamName(team);
   const imageLabel = sport === 'soccer' ? 'flag' : 'logo';
 
@@ -102,7 +156,11 @@ function TeamRow({
         {location ? <span className="team-location">{location}</span> : null}
         <div className="team-line">
           <span className="team-code">{team.abbrev}</span>
-          <span className="team-name">{name}</span>
+          {situation ? (
+            <RowSituation info={situation} clockRunning={clockRunning} />
+          ) : (
+            <span className="team-name">{name}</span>
+          )}
         </div>
       </div>
       <div className="team-score-box">
@@ -117,11 +175,15 @@ function CompactTeam({
   score,
   alignment,
   sport,
+  situation = null,
+  clockRunning = false,
 }: {
   team: TeamRecord;
   score: number;
   alignment: 'away' | 'home';
   sport?: NhlGame['sport'];
+  situation?: SituationInfo | null;
+  clockRunning?: boolean;
 }) {
   const logo = getTeamLogo(team);
   const name = getTeamName(team);
@@ -136,22 +198,24 @@ function CompactTeam({
     <span className="compact-team-logo-fallback">{team.abbrev}</span>
   );
   const scoreSlot = <div className="compact-team-score">{score}</div>;
+  const codeSlot = <span className="compact-team-code">{team.abbrev}</span>;
 
   return (
     <div className={`compact-team compact-team-${alignment}`} title={name}>
       {alignment === 'away' ? (
         <>
           <div className="compact-team-copy">{logoSlot}</div>
-          <span className="compact-team-code">{team.abbrev}</span>
+          {codeSlot}
           {scoreSlot}
         </>
       ) : (
         <>
           {scoreSlot}
-          <span className="compact-team-code">{team.abbrev}</span>
+          {codeSlot}
           <div className="compact-team-copy">{logoSlot}</div>
         </>
       )}
+      {situation ? <CompactSituationTrack info={situation} clockRunning={clockRunning} /> : null}
     </div>
   );
 }
@@ -285,6 +349,7 @@ function useDisplayedStatusDetail(
 export function ScoreboardCard({
   game,
   previousGame = null,
+  nextGame = null,
   showClock,
   muted,
   style,
@@ -292,6 +357,7 @@ export function ScoreboardCard({
   goalAnimation,
   showCredit,
   debugGoalFlash = null,
+  debugPenalty = null,
   className,
   emptyLabel = 'No game scheduled',
 }: ScoreboardCardProps) {
@@ -333,6 +399,47 @@ export function ScoreboardCard({
   const activeGoalFlash = useGoalFlashWithScorer(manualGoalFlash ?? goalFlash, scorerGames);
 
   useGoalHorn(activeGoalFlash, muted);
+  const penaltyAlert = usePenaltyAlert(game);
+  const [samplePenalty, setSamplePenalty] = useState<PenaltyAlertState | null>(null);
+
+  useEffect(() => {
+    if (!game || !debugPenalty) {
+      return;
+    }
+
+    const team = debugPenalty.alignment === 'away' ? game.awayTeam : game.homeTeam;
+    const other = debugPenalty.alignment === 'away' ? game.homeTeam : game.awayTeam;
+    setSamplePenalty({
+      key: debugPenalty.key,
+      team,
+      alignment: debugPenalty.alignment,
+      penalty: {
+        period: 2,
+        periodType: 'REG',
+        timeInPeriod: '07:57',
+        type: 'MIN',
+        duration: 2,
+        desc: 'high-sticking',
+        team: team.abbrev,
+        player: { name: `${team.abbrev} Player`, number: 17 },
+        drawnBy: { name: `${other.abbrev} Player`, number: 9 },
+        servedBy: null,
+      },
+    });
+    const timeoutId = window.setTimeout(() => setSamplePenalty(null), PENALTY_ALERT_DURATION_MS);
+    return () => window.clearTimeout(timeoutId);
+    // Only replay when a new debug request comes in.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debugPenalty, game?.id]);
+
+  const activePenalty = activeGoalFlash ? null : samplePenalty ?? penaltyAlert;
+
+  const footerLines = game
+    ? [getSeriesLine(game), getLastGoalLine(game), getTvLine(game), getNextGameLine(nextGame)].filter(
+        (line): line is string => Boolean(line),
+      )
+    : [];
+  const footerText = useRotatingLine(footerLines);
 
   if (!game) {
     return (
@@ -356,8 +463,10 @@ export function ScoreboardCard({
 
   const statusTone = getStatusTone(game);
   const isCompact = layout === 'compact';
-  const footerText = getSeriesLine(game);
-  const compactSeriesState = getCompactSeriesState(game);
+  const situationInfo = getSituationInfo(game);
+  const clockRunning = Boolean(game.clock?.running);
+  const compactNextGame = getCompactNextGame(nextGame);
+  const compactSeriesState = getCompactSeriesState(game) ?? getCompactFacts(game);
 
   return (
     <div
@@ -374,12 +483,21 @@ export function ScoreboardCard({
               score={game.awayTeam.score ?? 0}
               alignment="away"
               sport={game.sport}
+              situation={situationInfo?.alignment === 'away' ? situationInfo : null}
+              clockRunning={clockRunning}
             />
             <div className="compact-meta">
               <div className="compact-meta-detail">
                 {getCompactMetaText(game, statusDetail)}
               </div>
-              {compactSeriesState ? (
+              {situationInfo ? (
+                <CompactSituation info={situationInfo} clockRunning={clockRunning} />
+              ) : compactNextGame ? (
+                <div className="compact-meta-series">
+                  <span className="compact-next-label">Next </span>
+                  {compactNextGame}
+                </div>
+              ) : compactSeriesState ? (
                 <div className="compact-meta-series">{compactSeriesState}</div>
               ) : null}
             </div>
@@ -388,6 +506,8 @@ export function ScoreboardCard({
               score={game.homeTeam.score ?? 0}
               alignment="home"
               sport={game.sport}
+              situation={situationInfo?.alignment === 'home' ? situationInfo : null}
+              clockRunning={clockRunning}
             />
           </div>
         </>
@@ -406,12 +526,18 @@ export function ScoreboardCard({
               score={game.awayTeam.score ?? 0}
               alignment="away"
               sport={game.sport}
+              facts={getTeamFacts(game, game.awayTeam)}
+              situation={situationInfo?.alignment === 'away' ? situationInfo : null}
+              clockRunning={clockRunning}
             />
             <TeamRow
               team={game.homeTeam}
               score={game.homeTeam.score ?? 0}
               alignment="home"
               sport={game.sport}
+              facts={getTeamFacts(game, game.homeTeam)}
+              situation={situationInfo?.alignment === 'home' ? situationInfo : null}
+              clockRunning={clockRunning}
             />
           </div>
           {footerText ? (
@@ -428,6 +554,7 @@ export function ScoreboardCard({
           animationStyle={goalAnimation}
         />
       ) : null}
+      {activePenalty ? <PenaltyAlert key={activePenalty.key} alert={activePenalty} /> : null}
       <ScorebugCreditWatermark visible={showCreditReveal} />
     </div>
   );

@@ -59,6 +59,32 @@ export interface TeamRecord {
   placeName?: NamedValue;
   logo?: string;
   darkLogo?: string;
+  /** Shots on goal (NHL score feed, live and final games). */
+  sog?: number;
+  /** Season record such as "19-7-3" (NHL score feed, upcoming games). */
+  record?: string;
+}
+
+export interface SituationTeam {
+  abbrev?: string;
+  situationDescriptions?: string[];
+  strength?: number;
+}
+
+/** Live NHL manpower state, e.g. a power play or an empty net. */
+export interface GameSituation {
+  homeTeam?: SituationTeam;
+  awayTeam?: SituationTeam;
+  situationCode?: string;
+  timeRemaining?: string;
+  secondsRemaining?: number;
+}
+
+export interface TvBroadcast {
+  id?: number;
+  market?: string;
+  countryCode?: string;
+  network: string;
 }
 
 export interface GoalAssist {
@@ -103,6 +129,8 @@ export interface NhlGame {
   periodDescriptor?: PeriodDescriptor;
   seriesStatus?: SeriesStatus;
   goals?: GoalEvent[];
+  situation?: GameSituation | null;
+  tvBroadcasts?: TvBroadcast[];
 }
 
 export interface ScheduleDay {

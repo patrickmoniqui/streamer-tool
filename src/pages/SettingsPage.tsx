@@ -21,7 +21,7 @@ import {
   getAnalyticsInstallId,
   trackAnalyticsEvent,
 } from '../lib/analytics';
-import { findPreviousFinalGame } from '../lib/gameSelection';
+import { findNextGame, findPreviousFinalGame } from '../lib/gameSelection';
 import { useOverlayData } from '../lib/useOverlayData';
 import {
   MAX_REFRESH_SECONDS,
@@ -146,6 +146,7 @@ export function SettingsPage() {
   const lastLiveGoalLinkCopyTrackedAtRef = useRef(0);
   const { data, error, loading } = useOverlayData(config);
   const previousGame = findPreviousFinalGame(data.selectedGame, data.games);
+  const nextGame = findNextGame(data.selectedGame, data.games, config.teams);
   const selectableTeams =
     config.sport === 'nhl'
       ? SELECTABLE_NHL_TEAMS
@@ -904,6 +905,7 @@ export function SettingsPage() {
               selectedGame={data.selectedGame}
               selectedGames={data.selectedGames}
               previousGame={previousGame}
+              nextGame={nextGame}
               showClock={config.showClock}
               muted={config.muted}
               style={config.style}
