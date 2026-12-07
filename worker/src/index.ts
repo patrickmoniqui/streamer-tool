@@ -657,11 +657,36 @@ async function fetchAnalyticsBreakdown(
 }
 
 const STALE_FALLBACK_SECONDS = 3600;
+// After the NHL refuses a call (429/5xx) the Worker stops asking for a while,
+// doubling the pause on each refusal in a row: 20 s, 40 s, 80 s ... up to 5 min.
 const UPSTREAM_COOLDOWN_SECONDS = 20;
+const UPSTREAM_COOLDOWN_MAX_SECONDS = 300;
+const UPSTREAM_STRIKE_MEMORY_SECONDS = 15 * 60;
 
+/** Today's date (YYYY-MM-DD) in Eastern time, the NHL's day. */
+function formatNhlToday(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/New_York',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+/**
+ * How long a response stays fresh. The NHL itself only refreshes scores every
+ * ~19 s and schedules every ~14 s, so asking more often just burns its rate limit.
+ */
 function buildCacheTtl(pathname: string): number {
+  const date = pathname.match(/\/(\d{4}-\d{2}-\d{2})$/)?.[1];
+
+  // A past day (the overlay always asks for yesterday too) barely changes.
+  if (date && date < formatNhlToday()) {
+    return 60;
+  }
+
   if (pathname.includes('/score/')) {
-    return 10;
+    return 20;
   }
 
   return 30;
@@ -3652,6 +3677,7 @@ async function proxyRequest(request: Request, env: Env, ctx: ExecutionContext): 
   const cacheKey = new Request(upstreamUrl, { method: 'GET' });
   const staleKey = new Request(`${upstreamUrl}${url.search ? '&' : '?'}__stale=1`, { method: 'GET' });
   const cooldownKey = new Request(`${upstreamUrl}${url.search ? '&' : '?'}__cooldown=1`, { method: 'GET' });
+  const strikesKey = new Request(`${upstreamUrl}${url.search ? '&' : '?'}__strikes=1`, { method: 'GET' });
   const cached = await cache.match(cacheKey);
 
   if (cached) {
@@ -3694,10 +3720,24 @@ async function proxyRequest(request: Request, env: Env, ctx: ExecutionContext): 
 
   if (!upstreamResponse.ok) {
     if (upstreamResponse.status === 429 || upstreamResponse.status >= 500) {
-      await cache.put(
-        cooldownKey,
-        new Response('1', { headers: { 'Cache-Control': `public, max-age=${UPSTREAM_COOLDOWN_SECONDS}` } }),
+      const previousStrikes = Number(await (await cache.match(strikesKey))?.text()) || 0;
+      const strikes = previousStrikes + 1;
+      const cooldownSeconds = Math.min(
+        UPSTREAM_COOLDOWN_MAX_SECONDS,
+        UPSTREAM_COOLDOWN_SECONDS * 2 ** (strikes - 1),
       );
+      await Promise.all([
+        cache.put(
+          cooldownKey,
+          new Response(String(cooldownSeconds), { headers: { 'Cache-Control': `public, max-age=${cooldownSeconds}` } }),
+        ),
+        cache.put(
+          strikesKey,
+          new Response(String(strikes), {
+            headers: { 'Cache-Control': `public, max-age=${UPSTREAM_STRIKE_MEMORY_SECONDS}` },
+          }),
+        ),
+      ]);
     }
     const stale = await serveStale();
     if (stale) return stale;
@@ -3719,6 +3759,8 @@ async function proxyRequest(request: Request, env: Env, ctx: ExecutionContext): 
   await Promise.all([
     cache.put(cacheKey, proxiedResponse.clone()),
     cache.put(staleKey, new Response(body, { status: 200, headers: staleHeaders })),
+    // A good answer ends the backoff.
+    cache.delete(strikesKey),
   ]);
 
   return proxiedResponse;
