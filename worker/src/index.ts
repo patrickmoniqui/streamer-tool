@@ -2159,10 +2159,17 @@ const ALERT_THRESHOLDS = {
   server5xx: { min: 5, share: 0.05 },
   /** 429s the Worker sent to users. */
   rateLimited: { min: 10 },
-  /** NHL/ESPN calls refused (429/5xx) or unreachable. */
-  upstream: { min: 10 },
+  /**
+   * NHL/ESPN calls refused (429/5xx) or unreachable. Opens only when at least
+   * half the calls fail: below that most calls still succeed and overlays stay
+   * within a minute of live. An open alert stays open while at least
+   * `holdShare` still fail, so it doesn't flicker around the line.
+   */
+  upstream: { min: 10, share: 0.5, holdShare: 0.2 },
   /** Health checks failing in a row before alerting. */
   healthFailures: 2,
+  /** Checks in a row a problem must be seen before alerting, and be gone before resolving. */
+  confirmChecks: 2,
 };
 
 interface ActiveAlert {
@@ -2170,10 +2177,16 @@ interface ActiveAlert {
   detail: string;
   since: number;
   lastSentAt: number;
+  /** Consecutive checks it has been gone; resolved at ALERT_THRESHOLDS.confirmChecks. */
+  clearChecks?: number;
+  /** When it was first seen gone, for the "back to normal after" time. */
+  clearSince?: number;
 }
 
 interface AlertState {
   active: Record<string, ActiveAlert>;
+  /** Problems seen but not yet reported: key → consecutive checks seen. */
+  pending?: Record<string, number>;
   lastCheckAt: number;
   lastSentAt: number | null;
   lastError: string | null;
@@ -2183,6 +2196,10 @@ interface AlertFinding {
   key: string;
   title: string;
   detail: string;
+  /** Only bad enough to keep an open alert open, not to open one. */
+  holdOnly?: boolean;
+  /** Report on the first check (it already required failures in a row). */
+  immediate?: boolean;
 }
 
 function isAlertingConfigured(env: Env): boolean {
@@ -2302,7 +2319,9 @@ async function findAlertProblems(db: D1Database, now: number): Promise<AlertFind
   for (const [source, counts] of upstream) {
     const refused = counts.rateLimited + counts.server5xx + counts.network;
 
-    if (refused >= ALERT_THRESHOLDS.upstream.min) {
+    const share = counts.requests > 0 ? refused / counts.requests : 0;
+
+    if (refused >= ALERT_THRESHOLDS.upstream.min && share >= ALERT_THRESHOLDS.upstream.holdShare) {
       const parts = [
         counts.rateLimited ? `${counts.rateLimited} × 429` : '',
         counts.server5xx ? `${counts.server5xx} × 5xx` : '',
@@ -2312,6 +2331,7 @@ async function findAlertProblems(db: D1Database, now: number): Promise<AlertFind
         key: `upstream:${source}`,
         title: `${source.toUpperCase()} API failing`,
         detail: `${refused} of ${counts.requests} calls failed in the last ${minutes} min (${parts.join(', ')}). Overlays are showing cached scores or none.`,
+        holdOnly: share < ALERT_THRESHOLDS.upstream.share,
       });
     }
   }
@@ -2331,6 +2351,7 @@ async function findAlertProblems(db: D1Database, now: number): Promise<AlertFind
         key: `health:${name}`,
         title: `Health check down: ${name}`,
         detail: `Failed the last ${latest.length} checks (${reason}).`,
+        immediate: true,
       });
     }
   }
@@ -2368,7 +2389,72 @@ async function postDiscordAlert(
   }
 }
 
-/** Compares what is wrong now with what was already reported, and tells Discord about the difference. */
+/** Compares what is wrong now with what was already reported: what to post, and the state to keep. */
+function planAlerts(
+  state: AlertState,
+  findings: AlertFinding[],
+  now: number,
+): { embeds: Array<{ title: string; description: string; color: number }>; active: Record<string, ActiveAlert>; pending: Record<string, number> } {
+  const current = new Set(findings.map((finding) => finding.key));
+  const embeds: Array<{ title: string; description: string; color: number }> = [];
+  const nextActive: Record<string, ActiveAlert> = {};
+  const nextPending: Record<string, number> = {};
+  const confirm = ALERT_THRESHOLDS.confirmChecks;
+
+  for (const finding of findings) {
+    const previous = state.active[finding.key];
+    const { title, detail } = finding;
+
+    if (!previous) {
+      // Brief blips are common (the NHL refuses a burst, then recovers), so a
+      // problem has to show up on `confirm` checks in a row before it is reported.
+      if (finding.holdOnly) continue;
+      const seen = (state.pending?.[finding.key] ?? 0) + 1;
+
+      if (seen < confirm && !finding.immediate) {
+        nextPending[finding.key] = seen;
+        continue;
+      }
+
+      embeds.push({ title: `🔴 ${title}`, description: detail, color: DISCORD_COLORS.problem });
+      // Count from the first check it was seen.
+      nextActive[finding.key] = { title, detail, since: now - (seen - 1) * ALERT_EVERY_MINUTES * 60_000, lastSentAt: now };
+    } else if (now - previous.lastSentAt >= ALERT_REMINDER_MS) {
+      const minutes = Math.round((now - previous.since) / 60_000);
+      embeds.push({
+        title: `🟠 Still happening: ${title}`,
+        description: `${detail}\nOngoing for ${minutes} min.`,
+        color: DISCORD_COLORS.reminder,
+      });
+      nextActive[finding.key] = { title, detail, since: previous.since, lastSentAt: now };
+    } else {
+      nextActive[finding.key] = { title, detail, since: previous.since, lastSentAt: previous.lastSentAt };
+    }
+  }
+
+  for (const [key, previous] of Object.entries(state.active)) {
+    if (current.has(key)) continue;
+    const clearChecks = (previous.clearChecks ?? 0) + 1;
+    const clearSince = previous.clearSince ?? now;
+
+    if (clearChecks < confirm) {
+      // Gone on this check only: wait for the next one before calling it resolved.
+      nextActive[key] = { ...previous, clearChecks, clearSince };
+      continue;
+    }
+
+    const minutes = Math.max(1, Math.round((clearSince - previous.since) / 60_000));
+    embeds.push({
+      title: `🟢 Resolved: ${previous.title}`,
+      description: `Back to normal after about ${minutes} min.`,
+      color: DISCORD_COLORS.resolved,
+    });
+  }
+
+  return { embeds, active: nextActive, pending: nextPending };
+}
+
+/** Checks for problems and tells Discord about anything new, ongoing or resolved. */
 async function runAlertCheck(env: Env, db: D1Database, now: number): Promise<void> {
   if (!isAlertingConfigured(env)) {
     return;
@@ -2376,39 +2462,7 @@ async function runAlertCheck(env: Env, db: D1Database, now: number): Promise<voi
 
   const state = await readAlertState(db);
   const findings = await findAlertProblems(db, now);
-  const current = new Set(findings.map((finding) => finding.key));
-  const embeds: Array<{ title: string; description: string; color: number }> = [];
-  const nextActive: Record<string, ActiveAlert> = {};
-
-  for (const finding of findings) {
-    const previous = state.active[finding.key];
-
-    if (!previous) {
-      embeds.push({ title: `🔴 ${finding.title}`, description: finding.detail, color: DISCORD_COLORS.problem });
-      nextActive[finding.key] = { ...finding, since: now, lastSentAt: now };
-    } else if (now - previous.lastSentAt >= ALERT_REMINDER_MS) {
-      const minutes = Math.round((now - previous.since) / 60_000);
-      embeds.push({
-        title: `🟠 Still happening: ${finding.title}`,
-        description: `${finding.detail}\nOngoing for ${minutes} min.`,
-        color: DISCORD_COLORS.reminder,
-      });
-      nextActive[finding.key] = { ...previous, title: finding.title, detail: finding.detail, lastSentAt: now };
-    } else {
-      nextActive[finding.key] = { ...previous, title: finding.title, detail: finding.detail };
-    }
-  }
-
-  for (const [key, previous] of Object.entries(state.active)) {
-    if (!current.has(key)) {
-      const minutes = Math.max(1, Math.round((now - previous.since) / 60_000));
-      embeds.push({
-        title: `🟢 Resolved: ${previous.title}`,
-        description: `Back to normal after about ${minutes} min.`,
-        color: DISCORD_COLORS.resolved,
-      });
-    }
-  }
+  const { embeds, active: nextActive, pending: nextPending } = planAlerts(state, findings, now);
 
   let sendError: string | null = null;
 
@@ -2427,6 +2481,7 @@ async function runAlertCheck(env: Env, db: D1Database, now: number): Promise<voi
       ? { ...state, lastCheckAt: now, lastError: sendError }
       : {
           active: nextActive,
+          pending: nextPending,
           lastCheckAt: now,
           lastSentAt: embeds.length ? now : state.lastSentAt,
           lastError: null,
