@@ -366,6 +366,8 @@
 /* ---- Chart ---- */
 .ops-chart {
   display: grid;
+  /* minmax(0, …): otherwise the column grows to the SVG's width and the chart never shrinks. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
 
@@ -399,6 +401,7 @@
 .ops-chart-plot {
   position: relative;
   width: 100%;
+  min-width: 0;
 }
 
 .ops-chart-plot svg {
@@ -986,4 +989,49 @@ code.ops-user-sub {
 
 .ops-trend-head .ops-card-title {
   margin: 0 !important;
+}
+
+/* ---- Tables and small screens ---- */
+/* The shared admin table has no side padding, so headers ran together. */
+.ops-page .admin-table th + th,
+.ops-page .admin-table td + td {
+  padding-left: 14px;
+}
+
+.ops-page .admin-table th {
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .ops-page {
+    width: calc(100% - 24px);
+    padding-top: 24px;
+  }
+
+  .ops-card {
+    padding: 16px;
+  }
+
+  /* Tiles are narrow here: let the small line wrap instead of cutting it off. */
+  .ops-kpi-sub {
+    white-space: normal;
+  }
+
+  .ops-kpi {
+    padding: 14px;
+  }
+
+  .ops-page .admin-table th,
+  .ops-page .admin-table td {
+    font-size: 0.85rem;
+  }
+
+  .ops-trend-head {
+    align-items: flex-start;
+  }
+}
+
+/* Wide enough that cells don't crush into one-word lines; the card scrolls sideways. */
+.ops-users-table.admin-table {
+  min-width: 880px;
 }

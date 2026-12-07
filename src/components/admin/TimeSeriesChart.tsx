@@ -3,6 +3,8 @@ import type { DashboardRange } from '../../lib/adminAnalytics';
 
 const HEIGHT = 260;
 const MARGIN = { top: 16, right: 104, bottom: 30, left: 40 };
+/** Below this width the line-end labels drop their unit to leave room for the plot. */
+const NARROW_WIDTH = 520;
 const LABEL_GAP = 15;
 
 /** A series value may be missing (null/undefined): drawn as a gap, shown as "—". */
@@ -124,20 +126,24 @@ export function TimeSeriesChart({
   useEffect(() => {
     const element = wrapRef.current;
     if (!element) return;
-    const observer = new ResizeObserver(([entry]) => setWidth(Math.max(260, entry.contentRect.width)));
+    const observer = new ResizeObserver(([entry]) => setWidth(Math.max(240, Math.floor(entry.contentRect.width))));
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
 
+  const narrow = width < NARROW_WIDTH;
+  // On a phone, more than two end labels just pile up; the legend and tooltip cover it.
+  const showEndLabels = !narrow || series.length <= 2;
+  const margin = narrow ? { ...MARGIN, right: showEndLabels ? 40 : 14, left: 32 } : MARGIN;
   const startAt = endAt - rangeMs;
-  const innerWidth = width - MARGIN.left - MARGIN.right;
+  const innerWidth = width - margin.left - margin.right;
   const innerHeight = HEIGHT - MARGIN.top - MARGIN.bottom;
   const highest = Math.max(0, ...points.flatMap((point) => series.map((item) => (point[item.key] as number) ?? 0)));
   const scale = niceScale(highest);
-  const x = (t: number) => MARGIN.left + ((t - startAt) / rangeMs) * innerWidth;
+  const x = (t: number) => margin.left + ((t - startAt) / rangeMs) * innerWidth;
   const y = (value: number) => MARGIN.top + innerHeight - (value / scale.max) * innerHeight;
   const yTicks = Array.from({ length: Math.round(scale.max / scale.step) + 1 }, (_, index) => index * scale.step);
-  const xTickCount = width < 560 ? 3 : 6;
+  const xTickCount = width < 400 ? 2 : width < 560 ? 3 : 6;
   const xTicks = Array.from({ length: xTickCount + 1 }, (_, index) => startAt + (rangeMs * index) / xTickCount);
   const parts = useMemo(() => segments(points, bucketMs), [points, bucketMs]);
   const last = points[points.length - 1];
@@ -170,7 +176,7 @@ export function TimeSeriesChart({
   }
 
   const hovered = hoverIndex === null ? null : points[hoverIndex];
-  const tooltipLeft = hovered ? Math.min(Math.max(x(hovered.t), 90), width - 90) : 0;
+  const tooltipLeft = hovered ? Math.min(Math.max(x(hovered.t), 90), Math.max(90, width - 90)) : 0;
   const labelYs = last
     ? spreadLabels(
         series.map((item) => y((last[item.key] as number) ?? 0)),
@@ -196,8 +202,8 @@ export function TimeSeriesChart({
         <svg width={width} height={HEIGHT} role="img" aria-label={ariaLabel}>
           {yTicks.map((tick) => (
             <g key={tick}>
-              <line className="ops-grid" x1={MARGIN.left} x2={MARGIN.left + innerWidth} y1={y(tick)} y2={y(tick)} />
-              <text className="ops-axis-label" x={MARGIN.left - 8} y={y(tick) + 4} textAnchor="end">
+              <line className="ops-grid" x1={margin.left} x2={margin.left + innerWidth} y1={y(tick)} y2={y(tick)} />
+              <text className="ops-axis-label" x={margin.left - 8} y={y(tick) + 4} textAnchor="end">
                 {formatAxisValue(tick)}
               </text>
             </g>
@@ -247,11 +253,12 @@ export function TimeSeriesChart({
             </g>
           ))}
 
-          {last
+          {last && showEndLabels
             ? series.map((item, index) =>
                 has(last, item.key) ? (
                   <text key={item.key} className="ops-direct-label" x={x(last.t) + 8} y={labelYs[index] + 4}>
-                    {show(last, item.key)} {item.unit}
+                    {show(last, item.key)}
+                    {narrow ? '' : ` ${item.unit}`}
                   </text>
                 ) : null,
               )
@@ -280,7 +287,7 @@ export function TimeSeriesChart({
 
           <rect
             className="ops-hit-area"
-            x={MARGIN.left}
+            x={margin.left}
             y={MARGIN.top}
             width={innerWidth}
             height={innerHeight}
