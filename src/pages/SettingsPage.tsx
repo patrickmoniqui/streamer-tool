@@ -115,9 +115,11 @@ export function SettingsPage() {
   const versionLabel = __APP_BUILD_NUMBER__
     ? `v${__APP_VERSION__} · build ${__APP_BUILD_NUMBER__}`
     : `v${__APP_VERSION__}`;
-  const [config, setConfig] = useState<OverlayConfig>(() =>
-    parseConfig(window.location.search),
-  );
+  // "Playoffs only" was removed from setup; old links that carry it still work.
+  const [config, setConfig] = useState<OverlayConfig>(() => ({
+    ...parseConfig(window.location.search),
+    playoffsOnly: false,
+  }));
   const [installId] = useState(() => getAnalyticsInstallId());
   const [developerMode, setDeveloperMode] = useState(false);
   const [previewGoalFlash, setPreviewGoalFlash] = useState<{
@@ -235,7 +237,7 @@ export function SettingsPage() {
         return fetchMyGameScoreProfile(controller.signal).then((profile) => {
           if (profile) {
             setSavedProfile(profile);
-            setConfig(profile.config);
+            setConfig({ ...profile.config, playoffsOnly: false });
           }
         });
       })
@@ -411,8 +413,8 @@ export function SettingsPage() {
         <p className="eyebrow">Live Score Overlay</p>
         <h1>Set up your score overlay</h1>
         <p className="header-copy">
-          Choose the teams, look, and layout you want, then copy the link into
-          OBS or any browser source.
+          Pick a sport and your team, then copy the link into OBS as a browser
+          source. That&apos;s it.
         </p>
         <div className="header-meta">
           <p className="version-chip" aria-label={`App version ${versionLabel}`}>
@@ -451,8 +453,8 @@ export function SettingsPage() {
             <span className="panel-step" aria-hidden="true">01</span>
             <div>
               <p className="panel-kicker">Configure</p>
-              <h2>Build your scorebug</h2>
-              <p>Choose the game feed, visual treatment, and update behavior.</p>
+              <h2>Pick your game</h2>
+              <p>Choose a sport and the team to follow. Everything else is optional.</p>
             </div>
           </div>
           <label className="field">
@@ -466,8 +468,6 @@ export function SettingsPage() {
                   mode: 'auto',
                   teams: [],
                   gameId: undefined,
-                  playoffsOnly:
-                    event.target.value === 'nhl' ? current.playoffsOnly : false,
                 }))
               }
             >
@@ -480,7 +480,7 @@ export function SettingsPage() {
           </label>
 
           <div className="field">
-            <span>Teams</span>
+            <span>Team</span>
             <details className="team-picker">
               <summary className="team-picker-trigger">
                 <span
@@ -635,11 +635,19 @@ export function SettingsPage() {
             </details>
             <small className="field-hint">
               {config.teams.length
-                ? `Following ${config.teams.length} team${config.teams.length === 1 ? '' : 's'}. The overlay stays in auto mode: stacked layout shows multiple live games, while compact rotates through them every minute.`
-                : 'Leave every box unchecked to follow the best live or upcoming game automatically. Stacked layout shows multiple live matchups; compact rotates through them every minute.'}
+                ? `Following ${config.teams.length} team${config.teams.length === 1 ? '' : 's'}. The overlay shows their live or next game.`
+                : 'No team picked: the overlay follows the best live or upcoming game automatically. You can pick more than one team.'}
             </small>
           </div>
 
+          <details className="advanced-options">
+            <summary>
+              <span className="advanced-options-title">Advanced options</span>
+              <span className="advanced-options-hint">
+                Style, layout, goal animation, refresh, clock, sound
+              </span>
+            </summary>
+            <div className="advanced-options-body">
           <label className="field">
             <span>Style</span>
             <select
@@ -675,7 +683,8 @@ export function SettingsPage() {
               <option value="compact">Compact</option>
             </select>
             <small className="field-hint">
-              Compact keeps everything on a single line.
+              Stacked shows several live games at once. Compact keeps one line
+              and rotates between games every minute.
             </small>
           </label>
 
@@ -729,22 +738,6 @@ export function SettingsPage() {
             </small>
           </div>
 
-          {config.sport === 'nhl' ? (
-            <label className="toggle">
-              <input
-                type="checkbox"
-                checked={config.playoffsOnly}
-                onChange={(event) =>
-                  setConfig((current) => ({
-                    ...current,
-                    playoffsOnly: event.target.checked,
-                  }))
-                }
-              />
-              <span>Playoffs only</span>
-            </label>
-          ) : null}
-
           <label className="toggle">
             <input
               type="checkbox"
@@ -770,7 +763,7 @@ export function SettingsPage() {
                 }))
               }
             />
-            <span>Mute</span>
+            <span>Mute goal horn</span>
           </label>
 
           {canUseTestingTools ? (
@@ -785,7 +778,7 @@ export function SettingsPage() {
           ) : null}
 
           <div className="field">
-            <span>Live goal animation URL</span>
+            <span>Full-screen goal animation URL</span>
             <textarea
               ref={liveGoalLinkRef}
               readOnly
@@ -794,8 +787,8 @@ export function SettingsPage() {
               onCopy={handleLiveGoalLinkCopied}
             />
             <small className="field-hint">
-              Use this as a separate browser source for full-screen goal
-              animations.
+              Optional. Add it as a second browser source, on top of your
+              scene, for full-screen goal celebrations.
             </small>
           </div>
 
@@ -813,6 +806,8 @@ export function SettingsPage() {
           >
             {liveGoalCopied ? 'Copied' : 'Copy live goal URL'}
           </button>
+            </div>
+          </details>
 
           {loading ? <p className="helper-text">Loading current games…</p> : null}
           {error ? <p className="helper-text helper-error">{error}</p> : null}
@@ -897,8 +892,10 @@ export function SettingsPage() {
             <span className="panel-step" aria-hidden="true">02</span>
             <div>
               <p className="panel-kicker">Go live</p>
-              <h2>Preview &amp; publish</h2>
-              <p>Your overlay URL updates as you configure it.</p>
+              <h2>Copy into OBS</h2>
+              <p>
+                In OBS, add a <strong>Browser</strong> source and paste this link as its URL.
+              </p>
             </div>
           </div>
           <div className="preview-frame">
@@ -919,7 +916,7 @@ export function SettingsPage() {
           </div>
           <div className="preview-link-panel">
             <div className="field">
-              <span>Portable overlay link</span>
+              <span>Overlay link</span>
               <textarea
                 ref={overlayLinkRef}
                 readOnly
@@ -941,7 +938,7 @@ export function SettingsPage() {
                 )
               }
             >
-              {overlayCopied ? 'Copied' : 'Copy portable overlay link'}
+              {overlayCopied ? 'Copied' : 'Copy overlay link'}
             </button>
             {copyError ? <p className="helper-text helper-error">{copyError}</p> : null}
           </div>
@@ -974,9 +971,8 @@ export function SettingsPage() {
             </div>
           ) : null}
           <p className="helper-text">
-            Leave every team unchecked to follow the best live or upcoming game
-            automatically. When several live games match, stacked layout shows a
-            multi-game view while compact rotates through them every minute.
+            The link holds your settings. If you change something here later, copy
+            it again and update the browser source in OBS.
           </p>
         </div>
       </section>

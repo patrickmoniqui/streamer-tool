@@ -3431,3 +3431,72 @@ body.globe-transparent-shell {
   color: var(--muted);
   font-size: 13px;
 }
+
+/* ---- Score overlay setup: advanced options ---- */
+.advanced-options {
+  margin: 6px 0 18px;
+  border: 1px solid rgba(196, 219, 245, 0.14);
+  border-radius: 16px;
+  background: rgba(5, 15, 26, 0.3);
+}
+
+.advanced-options > summary {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 12px;
+  align-items: center;
+  padding: 14px 16px;
+  list-style: none;
+  cursor: pointer;
+  border-radius: 16px;
+  transition: background 160ms ease;
+}
+
+.advanced-options > summary::-webkit-details-marker {
+  display: none;
+}
+
+.advanced-options > summary::after {
+  content: "";
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  width: 9px;
+  height: 9px;
+  border-right: 2px solid var(--muted);
+  border-bottom: 2px solid var(--muted);
+  transform: rotate(45deg) translateY(-2px);
+  transition: transform 160ms ease;
+}
+
+.advanced-options[open] > summary::after {
+  transform: rotate(-135deg) translateY(-2px);
+}
+
+.advanced-options > summary:hover {
+  background: rgba(245, 182, 62, 0.06);
+}
+
+.advanced-options > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.advanced-options-title {
+  color: var(--text);
+  font-weight: 700;
+}
+
+.advanced-options-hint {
+  grid-column: 1;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.advanced-options-body {
+  padding: 4px 16px 2px;
+  border-top: 1px solid rgba(196, 219, 245, 0.1);
+}
+
+.advanced-options-body > :first-child {
+  margin-top: 16px;
+}

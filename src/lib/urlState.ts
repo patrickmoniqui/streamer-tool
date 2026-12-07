@@ -195,7 +195,7 @@ export function buildOverlayUrl(config: OverlayConfig): string {
   overlayUrl.searchParams.set('layout', config.layout);
   overlayUrl.searchParams.set('goalAnimation', config.goalAnimation);
   overlayUrl.searchParams.set('refresh', String(refreshSeconds));
-  overlayUrl.searchParams.set('playoffs', config.playoffsOnly ? '1' : '0');
+  if (config.playoffsOnly) overlayUrl.searchParams.set('playoffs', '1');
   overlayUrl.searchParams.set('clock', config.showClock ? '1' : '0');
   overlayUrl.searchParams.set('mute', config.muted ? '1' : '0');
 
@@ -219,7 +219,7 @@ export function buildLiveGoalOverlayUrl(config: OverlayConfig): string {
   overlayUrl.searchParams.set('layout', config.layout);
   overlayUrl.searchParams.set('goalAnimation', config.goalAnimation);
   overlayUrl.searchParams.set('refresh', String(refreshSeconds));
-  overlayUrl.searchParams.set('playoffs', config.playoffsOnly ? '1' : '0');
+  if (config.playoffsOnly) overlayUrl.searchParams.set('playoffs', '1');
   overlayUrl.searchParams.set('clock', config.showClock ? '1' : '0');
   overlayUrl.searchParams.set('mute', config.muted ? '1' : '0');
 
