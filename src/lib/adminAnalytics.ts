@@ -228,6 +228,58 @@ export async function fetchOpsDashboard(
   return body;
 }
 
+export interface UserPlace {
+  at: number;
+  country: string | null;
+  region: string | null;
+  city: string | null;
+  network: string | null;
+  browser: string | null;
+  platform: string | null;
+  path: string | null;
+}
+
+export interface AdminUser {
+  id: string;
+  installId: string | null;
+  channel: string | null;
+  firstSeen: number | null;
+  lastSeen: number;
+  overlayLoads: number;
+  settingsViews: number;
+  linkCopies: number;
+  /** Where the overlay itself (usually OBS) was last seen. */
+  overlay: UserPlace | null;
+  /** Where the settings page was last opened. */
+  setup: UserPlace | null;
+  live: Array<{ overlay: string; since: number; lastSeen: number; issues: number; lastIssue: string | null }>;
+}
+
+export interface AdminUsers {
+  generatedAt: number;
+  days: number;
+  limit: number;
+  users: AdminUser[];
+}
+
+/** Admin-only, for debugging: one row per install with where it was last seen. */
+export async function fetchAdminUsers(token: string, days: number, signal?: AbortSignal): Promise<AdminUsers> {
+  const url = new URL(`${getApiBaseUrl()}/analytics/users`, window.location.origin);
+  url.searchParams.set('days', String(days));
+  const response = await fetch(url, {
+    headers: { Authorization: `Bearer ${token.trim()}`, Accept: 'application/json' },
+    credentials: 'omit',
+    signal,
+  });
+  const body = (await response.json().catch(() => null)) as (AdminUsers & { error?: string }) | null;
+
+  if (!response.ok || !body) {
+    throw new Error(body?.error ?? `Users request failed with ${response.status}.`);
+  }
+
+  return body;
+}
+
 /** Sends a test message to the Discord alert webhook. Throws with the Worker's reason on failure. */
 export async function sendTestAlert(token: string): Promise<void> {
   const response = await fetch(`${getApiBaseUrl()}/analytics/alerts/test`, {

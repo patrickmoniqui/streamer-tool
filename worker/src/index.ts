@@ -1505,6 +1505,12 @@ async function ensureOverlayPresenceSchema(db: D1Database): Promise<void> {
     ['issue_count', 'INTEGER NOT NULL DEFAULT 0'],
     ['last_issue', 'TEXT'],
     ['last_issue_at', 'INTEGER'],
+    // Where the overlay runs, for the admin Users table (debugging).
+    ['country', 'TEXT'],
+    ['region', 'TEXT'],
+    ['city', 'TEXT'],
+    ['platform', 'TEXT'],
+    ['browser', 'TEXT'],
   ].filter(([name]) => !existing.has(name));
 
   for (const [name, definition] of additions) {
@@ -1604,6 +1610,15 @@ async function handleOverlayHeartbeat(
         ? `install:${installId}`
         : `instance:${instanceId}`;
   const now = Date.now();
+  const requestCf = getRequestCfProperties(request);
+  const userAgent = request.headers.get('User-Agent') ?? '';
+  const place = {
+    country: normalizeAnalyticsDimension(requestCf?.country, 'Unknown country', 32),
+    region: normalizeAnalyticsDimension(requestCf?.region, 'Unknown region', 80),
+    city: normalizeAnalyticsDimension(requestCf?.city, 'Unknown city', 80),
+    platform: inferPlatform(userAgent),
+    browser: inferBrowserFamily(userAgent),
+  };
   const issues = parseOverlayIssues(payload.issues);
   const issueTotal = issues.reduce((sum, [, count]) => sum + count, 0);
   const lastIssue =
@@ -1642,8 +1657,8 @@ async function handleOverlayHeartbeat(
           `
             INSERT INTO overlay_presence (
               instance_id, overlay, owner_key, channel, install_id, started_at, last_seen,
-              issue_count, last_issue, last_issue_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              issue_count, last_issue, last_issue_at, country, region, city, platform, browser
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(instance_id) DO UPDATE SET
               overlay = excluded.overlay,
               owner_key = excluded.owner_key,
@@ -1652,7 +1667,12 @@ async function handleOverlayHeartbeat(
               last_seen = excluded.last_seen,
               issue_count = overlay_presence.issue_count + excluded.issue_count,
               last_issue = COALESCE(excluded.last_issue, overlay_presence.last_issue),
-              last_issue_at = COALESCE(excluded.last_issue_at, overlay_presence.last_issue_at)
+              last_issue_at = COALESCE(excluded.last_issue_at, overlay_presence.last_issue_at),
+              country = excluded.country,
+              region = excluded.region,
+              city = excluded.city,
+              platform = excluded.platform,
+              browser = excluded.browser
           `,
         )
         .bind(
@@ -1666,6 +1686,11 @@ async function handleOverlayHeartbeat(
           issueTotal,
           issueTotal > 0 ? lastIssue : null,
           issueTotal > 0 ? now : null,
+          place.country,
+          place.region,
+          place.city,
+          place.platform,
+          place.browser,
         )
         .run();
     }
@@ -2976,6 +3001,192 @@ async function fetchLiveOverlaySummary(db: D1Database): Promise<LiveOverlaySumma
     })),
     windowSeconds: OVERLAY_PRESENCE_LIVE_MS / 1000,
   };
+}
+
+const USERS_LIMIT = 300;
+
+/**
+ * Admin-only, for debugging: one row per install (or live overlay without one)
+ * with where and on what it was last seen. Uses what events and heartbeats
+ * already store; nothing new is collected for it.
+ */
+async function handleAnalyticsUsers(request: Request, env: Env): Promise<Response> {
+  const headers = buildAnalyticsCorsHeaders();
+  headers.set('Cache-Control', 'no-store');
+  const db = getAnalyticsDb(env);
+
+  if (request.method !== 'GET') {
+    return new Response('Method not allowed', { status: 405, headers });
+  }
+
+  if (!db) {
+    return jsonResponse({ error: 'Analytics storage is not configured.' }, headers, 503);
+  }
+
+  const access = await getAnalyticsAccess(request, env);
+
+  if (!access.ok) {
+    return jsonResponse({ error: access.error }, headers, access.status);
+  }
+
+  const days = getInteger(new URL(request.url).searchParams.get('days'), 7, 1, 30);
+  const now = Date.now();
+  const since = now - days * 86_400_000;
+
+  try {
+    await ensureOverlayPresenceSchema(db);
+    const columns = await getAnalyticsTableColumns(db);
+    const col = (name: string) => (columns.has(name) ? name : `NULL AS ${name}`);
+    const placeColumns = ['country', 'region', 'city', 'as_organization', 'browser_family', 'platform']
+      .map(col)
+      .join(', ');
+    // Latest event of each kind per install: overlay loads come from OBS, the
+    // rest from the browser the streamer set things up in.
+    const latestOf = (types: string) => `
+      SELECT install_id, recorded_at, pathname, ${placeColumns}
+      FROM (
+        SELECT install_id, recorded_at, pathname, ${placeColumns},
+          ROW_NUMBER() OVER (PARTITION BY install_id ORDER BY recorded_at DESC, id DESC) AS rn
+        FROM analytics_events
+        WHERE recorded_at >= ? AND event_type IN (${types})
+      )
+      WHERE rn = 1
+    `;
+    const overlayTypes = "'overlay_loaded', 'live_goal_overlay_loaded'";
+    const setupTypes = "'settings_opened', 'overlay_link_copied'";
+
+    const [installs, overlayPlaces, setupPlaces, presence] = await db.batch<Record<string, unknown>>([
+      db
+        .prepare(
+          `
+            SELECT install_id, MIN(recorded_at) AS first_seen, MAX(recorded_at) AS last_seen,
+              SUM(CASE WHEN event_type IN (${overlayTypes}) THEN 1 ELSE 0 END) AS overlay_loads,
+              SUM(CASE WHEN event_type = 'settings_opened' THEN 1 ELSE 0 END) AS settings_views,
+              SUM(CASE WHEN event_type = 'overlay_link_copied' THEN 1 ELSE 0 END) AS link_copies
+            FROM analytics_events
+            WHERE recorded_at >= ?
+            GROUP BY install_id
+            ORDER BY last_seen DESC
+            LIMIT ${USERS_LIMIT}
+          `,
+        )
+        .bind(since),
+      db.prepare(latestOf(overlayTypes)).bind(since),
+      db.prepare(latestOf(setupTypes)).bind(since),
+      db.prepare(
+        `
+          SELECT instance_id, overlay, owner_key, channel, install_id, started_at, last_seen,
+            issue_count, last_issue, last_issue_at, country, region, city, platform, browser
+          FROM overlay_presence
+          ORDER BY last_seen DESC
+          LIMIT ${USERS_LIMIT}
+        `,
+      ),
+    ]);
+
+    const text = (value: unknown) => (typeof value === 'string' && value ? value : null);
+    const place = (row: Record<string, unknown> | undefined) =>
+      row
+        ? {
+            at: getCount(row.recorded_at ?? row.last_seen),
+            country: text(row.country),
+            region: text(row.region),
+            city: text(row.city),
+            network: text(row.as_organization),
+            browser: text(row.browser_family ?? row.browser),
+            platform: text(row.platform),
+            path: text(row.pathname),
+          }
+        : null;
+    const byInstall = (result: D1Result<Record<string, unknown>>) =>
+      new Map((result.results ?? []).map((row) => [String(row.install_id), row]));
+    const overlayByInstall = byInstall(overlayPlaces);
+    const setupByInstall = byInstall(setupPlaces);
+
+    type UserRow = {
+      id: string;
+      installId: string | null;
+      channel: string | null;
+      firstSeen: number | null;
+      lastSeen: number;
+      overlayLoads: number;
+      settingsViews: number;
+      linkCopies: number;
+      overlay: ReturnType<typeof place>;
+      setup: ReturnType<typeof place>;
+      live: Array<{ overlay: string; since: number; lastSeen: number; issues: number; lastIssue: string | null }>;
+    };
+    const users = new Map<string, UserRow>();
+
+    for (const row of installs.results ?? []) {
+      const installId = String(row.install_id);
+      users.set(`install:${installId}`, {
+        id: `install:${installId}`,
+        installId,
+        channel: null,
+        firstSeen: getCount(row.first_seen),
+        lastSeen: getCount(row.last_seen),
+        overlayLoads: getCount(row.overlay_loads),
+        settingsViews: getCount(row.settings_views),
+        linkCopies: getCount(row.link_copies),
+        overlay: place(overlayByInstall.get(installId)),
+        setup: place(setupByInstall.get(installId)),
+        live: [],
+      });
+    }
+
+    const liveCutoff = now - OVERLAY_PRESENCE_LIVE_MS;
+
+    for (const row of presence.results ?? []) {
+      const installId = text(row.install_id);
+      const key = installId ? `install:${installId}` : String(row.owner_key);
+      const lastSeen = getCount(row.last_seen);
+      const user =
+        users.get(key) ??
+        ({
+          id: key,
+          installId,
+          channel: null,
+          firstSeen: null,
+          lastSeen,
+          overlayLoads: 0,
+          settingsViews: 0,
+          linkCopies: 0,
+          overlay: null,
+          setup: null,
+          live: [],
+        } satisfies UserRow);
+      users.set(key, user);
+      user.channel = user.channel ?? text(row.channel);
+      user.lastSeen = Math.max(user.lastSeen, lastSeen);
+
+      // The heartbeat is the freshest word on where the overlay runs.
+      if (row.country && (!user.overlay || lastSeen >= user.overlay.at)) {
+        user.overlay = { ...place(row)!, network: user.overlay?.network ?? null, path: user.overlay?.path ?? null };
+      }
+
+      if (lastSeen >= liveCutoff) {
+        user.live.push({
+          overlay: String(row.overlay),
+          since: getCount(row.started_at),
+          lastSeen,
+          issues: getCount(row.issue_count),
+          lastIssue: text(row.last_issue),
+        });
+      }
+    }
+
+    const rows = [...users.values()].sort(
+      (a, b) => Number(b.live.length > 0) - Number(a.live.length > 0) || b.lastSeen - a.lastSeen,
+    );
+
+    return jsonResponse(
+      { generatedAt: now, days, limit: USERS_LIMIT, liveWindowSeconds: OVERLAY_PRESENCE_LIVE_MS / 1000, users: rows },
+      headers,
+    );
+  } catch {
+    return jsonResponse({ error: 'Unable to load users.' }, headers, 500);
+  }
 }
 
 async function handleAnalyticsSummary(
@@ -4382,6 +4593,10 @@ async function routeRequest(request: Request, env: Env, ctx: ExecutionContext): 
 
     if (url.pathname.startsWith('/api/game-score-profiles/')) {
       return handlePublicGameScoreProfile(request, env);
+    }
+
+    if (url.pathname === '/api/analytics/users') {
+      return handleAnalyticsUsers(request, env);
     }
 
     if (url.pathname === '/api/analytics/summary') {

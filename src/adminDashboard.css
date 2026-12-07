@@ -906,3 +906,70 @@
 .ops-alerts-foot .ops-footnote {
   margin: 0;
 }
+
+/* ---- Users (debugging) ---- */
+.ops-users-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin: 12px 0;
+}
+
+.ops-users-toolbar .admin-input {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.ops-users-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+
+.ops-users-table td {
+  vertical-align: top;
+}
+
+.ops-users-table.admin-table {
+  font-size: 0.88rem;
+}
+
+.ops-user-sub {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+code.ops-user-sub {
+  font-size: 0.75rem;
+}
+
+.ops-user-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.ops-user-live::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ops-good);
+}
+
+.ops-users-section .ops-table-scroll {
+  max-height: 520px;
+}
+
+.ops-users-table th,
+.ops-users-table td {
+  padding-right: 14px;
+}

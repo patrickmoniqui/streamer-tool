@@ -15,6 +15,7 @@ import {
 import { TwitchConnection } from '../components/TwitchConnection';
 import { ConcurrencyChart, formatBucket } from '../components/admin/ConcurrencyChart';
 import { ErrorsSection } from '../components/admin/ErrorsSection';
+import { UsersSection } from '../components/admin/UsersSection';
 import {
   getBrowserTwitchIdentity,
   getTwitchConnectToken,
@@ -893,6 +894,8 @@ export function AdminPage() {
               </div>
             </details>
 
+            <UsersSection credential={credential} days={RANGE_TO_DAYS[range]} now={now} formatAge={formatAge} />
+
             <details className="ops-card ops-details">
               <summary>Overlay settings</summary>
               <div className="ops-breakdown-grid">
@@ -916,7 +919,7 @@ export function AdminPage() {
           App v{__APP_VERSION__}
           {__APP_BUILD_NUMBER__ ? ` · build ${__APP_BUILD_NUMBER__}` : ''}
         </span>
-        <span>Privacy: country, city, browser and network are stored for aggregate reporting. Raw IPs are not.</span>
+        <span>Privacy: country, city, browser and network are stored per install, for reporting and debugging. Raw IPs are not.</span>
       </footer>
     </main>
   );
