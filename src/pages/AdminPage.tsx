@@ -16,22 +16,33 @@ import { TwitchConnection } from '../components/TwitchConnection';
 import { ConcurrencyChart, formatBucket } from '../components/admin/ConcurrencyChart';
 import { ErrorsSection } from '../components/admin/ErrorsSection';
 import { UsersSection } from '../components/admin/UsersSection';
-import { LiveTrendCard } from '../components/admin/LiveTrendCard';
+import { SetupsSection } from '../components/admin/SetupsSection';
 import {
   getBrowserTwitchIdentity,
   getTwitchConnectToken,
   subscribeBrowserTwitch,
 } from '../lib/twitchConnect';
 
-const RANGES: DashboardRange[] = ['1h', '24h', '7d', '30d'];
+const RANGES: DashboardRange[] = ['1h', '24h', '7d', '30d', '90d', '1y'];
 const RANGE_LABELS: Record<DashboardRange, string> = {
   '1h': 'Last hour',
   '24h': 'Last 24 hours',
   '7d': 'Last 7 days',
   '30d': 'Last 30 days',
+  '90d': 'Last 90 days',
+  '1y': 'Last year',
 };
-const RANGE_TO_DAYS: Record<DashboardRange, number> = { '1h': 1, '24h': 1, '7d': 7, '30d': 30 };
+const RANGE_TO_DAYS: Record<DashboardRange, number> = { '1h': 1, '24h': 1, '7d': 7, '30d': 30, '90d': 90, '1y': 365 };
 const DASHBOARD_REFRESH_MS = 30_000;
+
+function GroupHead({ title, detail }: { title: string; detail: string }) {
+  return (
+    <header className="ops-group-head">
+      <p className="ops-group-title">{title}</p>
+      <p className="ops-muted">{detail}</p>
+    </header>
+  );
+}
 const SUMMARY_REFRESH_MS = 5 * 60_000;
 const CRON_STALE_MS = 3 * 60_000;
 
@@ -557,27 +568,40 @@ export function AdminPage() {
         </p>
       ) : null}
 
-      {/* ---- Live now ---- */}
+      {/* ---- Range (applies to every section) + jump links ---- */}
+      <div className="ops-toolbar">
+        <nav className="ops-group-nav" aria-label="Dashboard sections">
+          <a href="#live-telemetry">Live telemetry</a>
+          <a href="#errors">Errors</a>
+          <a href="#debug">Debug</a>
+        </nav>
+        <div className="ops-range" role="group" aria-label="Time range">
+          {RANGES.map((option) => (
+            <button
+              key={option}
+              type="button"
+              className={option === range ? 'is-active' : ''}
+              aria-pressed={option === range}
+              onClick={() => setRange(option)}
+            >
+              {option}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* ================= Live telemetry ================= */}
+      <div className="ops-group" id="live-telemetry">
+      <GroupHead title="Live telemetry" detail="Who is live, how many at once, and how the overlays are used." />
+
       <section className="ops-section">
         <div className="ops-section-head">
           <div>
             <h2>Concurrent users</h2>
             <p className="ops-muted">
               Overlays open in OBS. Each one sends a heartbeat every minute; a streamer can run several.
+              {range === '90d' || range === '1y' ? ' Over 90 days and a year, each point is one day’s peak.' : ''}
             </p>
-          </div>
-          <div className="ops-range" role="group" aria-label="Time range">
-            {RANGES.map((option) => (
-              <button
-                key={option}
-                type="button"
-                className={option === range ? 'is-active' : ''}
-                aria-pressed={option === range}
-                onClick={() => setRange(option)}
-              >
-                {option}
-              </button>
-            ))}
           </div>
         </div>
 
@@ -594,7 +618,7 @@ export function AdminPage() {
             <p className="ops-kpi-value">{concurrency?.peak ? formatNumber(concurrency.peak.overlays) : '—'}</p>
             <p className="ops-kpi-sub">
               {concurrency?.peak && concurrency.peak.overlays > 0
-                ? formatBucket(concurrency.peak.at, 3_600_000)
+                ? formatBucket(concurrency.peak.at, Math.max(dashboard?.bucketMs ?? 0, 3_600_000))
                 : 'No overlays yet'}
             </p>
           </article>
@@ -607,7 +631,7 @@ export function AdminPage() {
             <p className="ops-kpi-label">Average overlays</p>
             <p className="ops-kpi-value">{concurrency ? concurrency.averageOverlays : '—'}</p>
             <p className="ops-kpi-sub">
-              {concurrency ? `${formatNumber(concurrency.samples)} minute samples` : ' '}
+              {concurrency ? `${formatNumber(concurrency.samples)} ${range === '90d' || range === '1y' ? 'samples, day-weighted' : 'minute samples'}` : ' '}
             </p>
           </article>
           <article className="ops-kpi">
@@ -632,7 +656,7 @@ export function AdminPage() {
           )}
         </div>
 
-        <LiveTrendCard credential={credential} />
+        <SetupsSection credential={credential} days={RANGE_TO_DAYS[range]} now={now} formatAge={formatAge} />
 
         <div className="ops-grid-2">
           <div className="ops-card">
@@ -709,6 +733,74 @@ export function AdminPage() {
           </div>
         </div>
       </section>
+
+      {/* ---- Usage ---- */}
+      <section className="ops-section">
+        <div className="ops-section-head">
+          <div>
+            <h2>Usage</h2>
+            <p className="ops-muted">
+              From overlay and settings page events over the last {RANGE_TO_DAYS[range]}{' '}
+              {RANGE_TO_DAYS[range] === 1 ? 'day' : 'days'}. Refreshes every 5 minutes.
+            </p>
+          </div>
+        </div>
+
+        <div className="ops-kpis is-compact">
+          {[
+            ['Unique installs', summary?.totals.uniqueUsers],
+            ['Overlay installs', summary?.totals.overlayUsers],
+            ['Overlay loads', summary?.totals.overlayLoads],
+            ['Settings views', summary?.totals.settingsViews],
+            ['Link copies', summary?.totals.overlayLinkCopies],
+          ].map(([label, value]) => (
+            <article key={label as string} className="ops-kpi">
+              <p className="ops-kpi-label">{label}</p>
+              <p className="ops-kpi-value is-small">{typeof value === 'number' ? formatNumber(value) : '—'}</p>
+            </article>
+          ))}
+        </div>
+
+        {summary ? (
+          <>
+            <details className="ops-card ops-details">
+              <summary>Daily activity</summary>
+              {summary.daily.length ? (
+                <div className="admin-table-wrap ops-table-scroll">
+                  <table className="admin-table">
+                    <thead>
+                      <tr>
+                        <th>Day</th>
+                        <th>Unique installs</th>
+                        <th>Overlay loads</th>
+                        <th>Link copies</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {summary.daily.map((entry) => (
+                        <tr key={entry.day}>
+                          <td>{entry.day}</td>
+                          <td>{formatNumber(entry.uniqueUsers)}</td>
+                          <td>{formatNumber(entry.overlayLoads)}</td>
+                          <td>{formatNumber(entry.overlayLinkCopies)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="ops-muted">No events in this window.</p>
+              )}
+            </details>
+
+          </>
+        ) : null}
+      </section>
+      </div>
+
+      {/* ================= Errors ================= */}
+      <div className="ops-group" id="errors">
+      <GroupHead title="Errors" detail="Service health, failed requests and the Discord alerts they trigger." />
 
       {/* ---- Health ---- */}
       <section className="ops-section">
@@ -825,65 +917,17 @@ export function AdminPage() {
         formatAge={formatAge}
       />
 
-      {/* ---- Usage ---- */}
-      <section className="ops-section">
-        <div className="ops-section-head">
-          <div>
-            <h2>Usage</h2>
-            <p className="ops-muted">
-              From overlay and settings page events over the last {RANGE_TO_DAYS[range]}{' '}
-              {RANGE_TO_DAYS[range] === 1 ? 'day' : 'days'}. Refreshes every 5 minutes.
-            </p>
-          </div>
-        </div>
+      </div>
 
-        <div className="ops-kpis is-compact">
-          {[
-            ['Unique installs', summary?.totals.uniqueUsers],
-            ['Overlay installs', summary?.totals.overlayUsers],
-            ['Overlay loads', summary?.totals.overlayLoads],
-            ['Settings views', summary?.totals.settingsViews],
-            ['Link copies', summary?.totals.overlayLinkCopies],
-          ].map(([label, value]) => (
-            <article key={label as string} className="ops-kpi">
-              <p className="ops-kpi-label">{label}</p>
-              <p className="ops-kpi-value is-small">{typeof value === 'number' ? formatNumber(value) : '—'}</p>
-            </article>
-          ))}
-        </div>
+      {/* ================= Debug ================= */}
+      <div className="ops-group" id="debug">
+      <GroupHead title="Debug" detail="Per-install detail for tracking down one streamer's problem." />
+
+      <section className="ops-section">
+        <UsersSection credential={credential} days={RANGE_TO_DAYS[range]} now={now} formatAge={formatAge} />
 
         {summary ? (
           <>
-            <details className="ops-card ops-details">
-              <summary>Daily activity</summary>
-              {summary.daily.length ? (
-                <div className="admin-table-wrap ops-table-scroll">
-                  <table className="admin-table">
-                    <thead>
-                      <tr>
-                        <th>Day</th>
-                        <th>Unique installs</th>
-                        <th>Overlay loads</th>
-                        <th>Link copies</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {summary.daily.map((entry) => (
-                        <tr key={entry.day}>
-                          <td>{entry.day}</td>
-                          <td>{formatNumber(entry.uniqueUsers)}</td>
-                          <td>{formatNumber(entry.overlayLoads)}</td>
-                          <td>{formatNumber(entry.overlayLinkCopies)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <p className="ops-muted">No events in this window.</p>
-              )}
-            </details>
-
             <details className="ops-card ops-details">
               <summary>Audience</summary>
               <div className="ops-breakdown-grid">
@@ -897,16 +941,12 @@ export function AdminPage() {
               </div>
             </details>
 
-            <UsersSection credential={credential} days={RANGE_TO_DAYS[range]} now={now} formatAge={formatAge} />
-
             <details className="ops-card ops-details">
               <summary>Overlay settings</summary>
               <div className="ops-breakdown-grid">
                 <BreakdownList title="Style" groupKey="style" entries={summary.settings.style} />
                 <BreakdownList title="Layout" groupKey="layout" entries={summary.settings.layout} />
                 <BreakdownList title="Mode" groupKey="mode" entries={summary.settings.mode} />
-                <BreakdownList title="Refresh interval" groupKey="refreshSeconds" entries={summary.settings.refreshSeconds} />
-                <BreakdownList title="Playoffs filter" groupKey="playoffsOnly" entries={summary.settings.playoffsOnly} />
                 <BreakdownList title="Clock" groupKey="showClock" entries={summary.settings.showClock} />
                 <BreakdownList title="Team count" groupKey="teamCount" entries={summary.settings.teamCount} />
                 <BreakdownList title="Teams" groupKey="teams" entries={summary.settings.teams} />
@@ -916,6 +956,7 @@ export function AdminPage() {
           </>
         ) : null}
       </section>
+      </div>
 
       <footer className="ops-footer">
         <span>

@@ -181,6 +181,8 @@ interface AnalyticsEventPayload {
 interface AnalyticsSettingsPayload {
   hasUnlock?: unknown;
   goalAnimation?: unknown;
+  muted?: unknown;
+  sport?: unknown;
   layout?: unknown;
   mode?: unknown;
   playoffsOnly?: unknown;
@@ -199,8 +201,11 @@ interface AnalyticsEventRecord {
   city: string;
   country: string;
   eventType: string;
+  goalAnimation: string | null;
   hasUnlock: number;
   installId: string;
+  muted: number | null;
+  sport: string | null;
   layout: string;
   mode: string;
   pathname: string;
@@ -585,8 +590,11 @@ function parseAnalyticsEventRecord(
     city: normalizeAnalyticsDimension(requestCf?.city, 'Unknown city', 80),
     country: normalizeAnalyticsDimension(requestCf?.country, 'Unknown country', 32),
     eventType,
+    goalAnimation: getAllowedString(settings.goalAnimation, ANALYTICS_GOAL_ANIMATIONS),
     hasUnlock: getBooleanFlag(settings.hasUnlock),
     installId,
+    muted: typeof settings.muted === 'boolean' ? Number(settings.muted) : null,
+    sport: getAllowedString(settings.sport, ANALYTICS_SPORTS),
     layout:
       getAllowedString(settings.layout, ANALYTICS_LAYOUTS) ?? 'compact',
     mode: getAllowedString(settings.mode, ANALYTICS_MODES) ?? 'auto',
@@ -615,6 +623,27 @@ async function getAnalyticsTableColumns(db: D1Database): Promise<Set<string>> {
       .map((row) => (typeof row.name === 'string' ? row.name : null))
       .filter((columnName): columnName is string => Boolean(columnName)),
   );
+}
+
+const ANALYTICS_SPORTS = new Set(['nhl', 'soccer']);
+// Settings added after the table was first created; nullable, so old rows read as unknown.
+const ANALYTICS_SETTING_COLUMNS: Array<[string, string]> = [
+  ['sport', 'TEXT'],
+  ['goal_animation', 'TEXT'],
+  ['muted', 'INTEGER'],
+];
+
+async function ensureAnalyticsSettingColumns(db: D1Database, columns: Set<string>): Promise<Set<string>> {
+  for (const [name, definition] of ANALYTICS_SETTING_COLUMNS) {
+    if (columns.has(name)) continue;
+    try {
+      await db.prepare(`ALTER TABLE analytics_events ADD COLUMN ${name} ${definition}`).run();
+    } catch {
+      // Another request may have added it first.
+    }
+    columns.add(name);
+  }
+  return columns;
 }
 
 function hasAnalyticsColumn(
@@ -1360,7 +1389,10 @@ async function handleAnalyticsEvent(
   }
 
   try {
-    const analyticsColumns = await getAnalyticsTableColumns(analyticsDb);
+    const analyticsColumns = await ensureAnalyticsSettingColumns(
+      analyticsDb,
+      await getAnalyticsTableColumns(analyticsDb),
+    );
     const insertColumns = [
       'recorded_at',
       'event_type',
@@ -1430,6 +1462,9 @@ async function handleAnalyticsEvent(
       insertColumns.push('platform');
       insertBindings.push(analyticsEvent.platform);
     }
+
+    insertColumns.push('sport', 'goal_animation', 'muted');
+    insertBindings.push(analyticsEvent.sport, analyticsEvent.goalAnimation, analyticsEvent.muted);
 
     const placeholders = insertColumns.map(() => '?').join(', ');
 
@@ -2724,12 +2759,61 @@ async function fetchErrorSummary(db: D1Database, now: number, since: number, buc
   };
 }
 
-const DASHBOARD_RANGES: Record<string, { rangeMs: number; bucketMs: number }> = {
+// `daily` ranges reach past the minute samples (kept ~35 days), so their
+// concurrency comes from the per-day summary kept for TREND_MAX_DAYS.
+const DASHBOARD_RANGES: Record<string, { rangeMs: number; bucketMs: number; daily?: boolean }> = {
   '1h': { rangeMs: 3_600_000, bucketMs: 60_000 },
   '24h': { rangeMs: 86_400_000, bucketMs: 5 * 60_000 },
   '7d': { rangeMs: 7 * 86_400_000, bucketMs: 3_600_000 },
   '30d': { rangeMs: 30 * 86_400_000, bucketMs: 6 * 3_600_000 },
+  '90d': { rangeMs: 90 * 86_400_000, bucketMs: 86_400_000, daily: true },
+  '1y': { rangeMs: 365 * 86_400_000, bucketMs: 86_400_000, daily: true },
 };
+
+/** Concurrency for long ranges, one point per day from overlay_daily_stats. */
+async function fetchDailyConcurrency(db: D1Database, since: number) {
+  await ensureOpsSchema(db);
+  const rows =
+    (
+      await db
+        .prepare(
+          `
+            SELECT day_start, peak_overlays, peak_owners, avg_overlays, samples
+            FROM overlay_daily_stats
+            WHERE day_start >= ?
+            ORDER BY day_start
+          `,
+        )
+        .bind(since)
+        .all<Record<string, unknown>>()
+    ).results ?? [];
+  let peak: { overlays: number; owners: number; at: number } | null = null;
+  let peakOwners = 0;
+  let weighted = 0;
+  let samples = 0;
+
+  for (const row of rows) {
+    const overlays = getCount(row.peak_overlays);
+    const owners = getCount(row.peak_owners);
+    const daySamples = getCount(row.samples);
+    if (!peak || overlays > peak.overlays) peak = { overlays, owners, at: getCount(row.day_start) };
+    peakOwners = Math.max(peakOwners, owners);
+    weighted += Number(row.avg_overlays ?? 0) * daySamples;
+    samples += daySamples;
+  }
+
+  return {
+    series: rows.map((row) => ({
+      t: getCount(row.day_start),
+      overlays: getCount(row.peak_overlays),
+      owners: getCount(row.peak_owners),
+    })),
+    peak,
+    peakOwners,
+    averageOverlays: samples ? Math.round((weighted / samples) * 10) / 10 : 0,
+    samples,
+  };
+}
 
 async function handleAnalyticsDashboard(request: Request, env: Env): Promise<Response> {
   const headers = buildAnalyticsCorsHeaders();
@@ -2752,7 +2836,7 @@ async function handleAnalyticsDashboard(request: Request, env: Env): Promise<Res
 
   const url = new URL(request.url);
   const range = DASHBOARD_RANGES[url.searchParams.get('range') ?? ''] ? url.searchParams.get('range')! : '24h';
-  const { rangeMs, bucketMs } = DASHBOARD_RANGES[range];
+  const { rangeMs, bucketMs, daily } = DASHBOARD_RANGES[range];
   const now = Date.now();
   const since = now - rangeMs;
   const healthSince = now - Math.min(rangeMs, HEALTH_RETENTION_MS);
@@ -2873,6 +2957,7 @@ async function handleAnalyticsDashboard(request: Request, env: Env): Promise<Res
 
     const peak = peakRow.results?.[0];
     const avg = averages.results?.[0];
+    const dailyConcurrency = daily ? await fetchDailyConcurrency(db, since) : null;
 
     return jsonResponse(
       {
@@ -2895,17 +2980,19 @@ async function handleAnalyticsDashboard(request: Request, env: Env): Promise<Res
           lastError: alertState.lastError,
         },
         concurrency: {
-          series: (series.results ?? []).map((row) => ({
-            t: getCount(row.t),
-            overlays: getCount(row.overlays),
-            owners: getCount(row.owners),
-          })),
-          peak: peak
-            ? { overlays: getCount(peak.overlays), owners: getCount(peak.owners), at: getCount(peak.bucket) }
-            : null,
-          peakOwners: getCount(avg?.peak_owners),
-          averageOverlays: Math.round(getCount(avg?.avg_overlays) * 10) / 10,
-          samples: getCount(avg?.samples),
+          ...(dailyConcurrency ?? {
+            series: (series.results ?? []).map((row) => ({
+              t: getCount(row.t),
+              overlays: getCount(row.overlays),
+              owners: getCount(row.owners),
+            })),
+            peak: peak
+              ? { overlays: getCount(peak.overlays), owners: getCount(peak.owners), at: getCount(peak.bucket) }
+              : null,
+            peakOwners: getCount(avg?.peak_owners),
+            averageOverlays: Math.round(getCount(avg?.avg_overlays) * 10) / 10,
+            samples: getCount(avg?.samples),
+          }),
           byOverlay: (byOverlay.results ?? []).map((row) => ({
             overlay: String(row.overlay),
             peakOverlays: getCount(row.peak_overlays),
@@ -3268,7 +3355,7 @@ async function handleAnalyticsUsers(request: Request, env: Env): Promise<Respons
     return jsonResponse({ error: access.error }, headers, access.status);
   }
 
-  const days = getInteger(new URL(request.url).searchParams.get('days'), 7, 1, 30);
+  const days = getInteger(new URL(request.url).searchParams.get('days'), 7, 1, 365);
   const now = Date.now();
   const since = now - days * 86_400_000;
 
@@ -3276,7 +3363,23 @@ async function handleAnalyticsUsers(request: Request, env: Env): Promise<Respons
     await ensureOverlayPresenceSchema(db);
     const columns = await getAnalyticsTableColumns(db);
     const col = (name: string) => (columns.has(name) ? name : `NULL AS ${name}`);
-    const placeColumns = ['country', 'region', 'city', 'as_organization', 'browser_family', 'platform']
+    const placeColumns = [
+      'country',
+      'region',
+      'city',
+      'as_organization',
+      'browser_family',
+      'platform',
+      // What the overlay was set up with.
+      'mode',
+      'style',
+      'layout',
+      'show_clock',
+      'teams_key',
+      'sport',
+      'goal_animation',
+      'muted',
+    ]
       .map(col)
       .join(', ');
     // Latest event of each kind per install: overlay loads come from OBS, the
@@ -3337,6 +3440,23 @@ async function handleAnalyticsUsers(request: Request, env: Env): Promise<Respons
             path: text(row.pathname),
           }
         : null;
+    const flag = (value: unknown) => (value === null || value === undefined ? null : getCount(value) === 1);
+    // The overlay's own settings, from its latest load (or, before it ever loaded, the copied link).
+    const settingsOf = (row: Record<string, unknown> | undefined) =>
+      row
+        ? {
+            at: getCount(row.recorded_at),
+            path: text(row.pathname),
+            sport: text(row.sport),
+            teams: text(row.teams_key),
+            mode: text(row.mode),
+            style: text(row.style),
+            layout: text(row.layout),
+            goalAnimation: text(row.goal_animation),
+            showClock: flag(row.show_clock),
+            sound: row.muted === null || row.muted === undefined ? null : getCount(row.muted) === 0,
+          }
+        : null;
     const byInstall = (result: D1Result<Record<string, unknown>>) =>
       new Map((result.results ?? []).map((row) => [String(row.install_id), row]));
     const overlayByInstall = byInstall(overlayPlaces);
@@ -3353,6 +3473,7 @@ async function handleAnalyticsUsers(request: Request, env: Env): Promise<Respons
       linkCopies: number;
       overlay: ReturnType<typeof place>;
       setup: ReturnType<typeof place>;
+      settings: ReturnType<typeof settingsOf>;
       live: Array<{ overlay: string; since: number; lastSeen: number; issues: number; lastIssue: string | null }>;
     };
     const users = new Map<string, UserRow>();
@@ -3370,6 +3491,7 @@ async function handleAnalyticsUsers(request: Request, env: Env): Promise<Respons
         linkCopies: getCount(row.link_copies),
         overlay: place(overlayByInstall.get(installId)),
         setup: place(setupByInstall.get(installId)),
+        settings: settingsOf(overlayByInstall.get(installId) ?? setupByInstall.get(installId)),
         live: [],
       });
     }
@@ -3393,6 +3515,7 @@ async function handleAnalyticsUsers(request: Request, env: Env): Promise<Respons
           linkCopies: 0,
           overlay: null,
           setup: null,
+          settings: null,
           live: [],
         } satisfies UserRow);
       users.set(key, user);

@@ -92,7 +92,7 @@ export function storeAdminToken(token: string): void {
   storage.setItem(ADMIN_TOKEN_STORAGE_KEY, normalizedToken);
 }
 
-export type DashboardRange = '1h' | '24h' | '7d' | '30d';
+export type DashboardRange = '1h' | '24h' | '7d' | '30d' | '90d' | '1y';
 
 export interface ConcurrencyPoint {
   t: number;
@@ -228,51 +228,6 @@ export async function fetchOpsDashboard(
   return body;
 }
 
-export interface TrendPoint {
-  day: string;
-  t: number;
-  peakOverlays: number;
-  peakOwners: number;
-  avgOverlays: number;
-  avgOwners: number;
-  /** null for days from before unique streamers were tracked. */
-  uniqueOwners: number | null;
-}
-
-export interface LiveTrend {
-  generatedAt: number;
-  days: number;
-  timezone: string;
-  today: string;
-  todayStart: number;
-  firstUniqueDay: string | null;
-  points: TrendPoint[];
-  week: {
-    uniqueOwners: number;
-    previousUniqueOwners: number | null;
-    peakOwners: number;
-    previousPeakOwners: number | null;
-  };
-}
-
-/** Daily live streamer trend (peak, average, unique) for the last `days` days. */
-export async function fetchLiveTrend(token: string, days: number, signal?: AbortSignal): Promise<LiveTrend> {
-  const url = new URL(`${getApiBaseUrl()}/analytics/trend`, window.location.origin);
-  url.searchParams.set('days', String(days));
-  const response = await fetch(url, {
-    headers: { Authorization: `Bearer ${token.trim()}`, Accept: 'application/json' },
-    credentials: 'omit',
-    signal,
-  });
-  const body = (await response.json().catch(() => null)) as (LiveTrend & { error?: string }) | null;
-
-  if (!response.ok || !body) {
-    throw new Error(body?.error ?? `Trend request failed with ${response.status}.`);
-  }
-
-  return body;
-}
-
 export interface UserPlace {
   at: number;
   country: string | null;
@@ -282,6 +237,22 @@ export interface UserPlace {
   browser: string | null;
   platform: string | null;
   path: string | null;
+}
+
+/** What an install's overlay runs, from its latest load (or the link it copied). */
+export interface UserSettings {
+  at: number;
+  path: string | null;
+  sport: string | null;
+  /** Comma-separated team codes, or "AUTO" to follow the schedule. */
+  teams: string | null;
+  mode: string | null;
+  style: string | null;
+  layout: string | null;
+  goalAnimation: string | null;
+  showClock: boolean | null;
+  /** Goal horn on; null for loads recorded before sound was tracked. */
+  sound: boolean | null;
 }
 
 export interface AdminUser {
@@ -297,6 +268,7 @@ export interface AdminUser {
   overlay: UserPlace | null;
   /** Where the settings page was last opened. */
   setup: UserPlace | null;
+  settings?: UserSettings | null;
   live: Array<{ overlay: string; since: number; lastSeen: number; issues: number; lastIssue: string | null }>;
 }
 

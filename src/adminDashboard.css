@@ -1035,3 +1035,79 @@ code.ops-user-sub {
 .ops-users-table.admin-table {
   min-width: 880px;
 }
+
+/* Who uses what: one-line tallies above the table. */
+.ops-setups-summary {
+  display: grid;
+  gap: 4px;
+  margin: 4px 0 12px;
+}
+
+.ops-setups-breakdown {
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.ops-setups-breakdown-label {
+  display: inline-block;
+  min-width: 72px;
+  margin-right: 8px;
+  color: var(--ops-unknown));
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* ---- Page groups: Live telemetry, Errors, Debug ---- */
+.ops-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 8px;
+  padding: 10px 0;
+  background: var(--ops-surface);
+  border-bottom: 1px solid var(--ops-line);
+}
+.ops-group-nav {
+  display: flex;
+  gap: 18px;
+}
+.ops-group-nav a {
+  color: inherit;
+  opacity: 0.75;
+  font-weight: 600;
+  text-decoration: none;
+}
+.ops-group-nav a:hover {
+  opacity: 1;
+  text-decoration: underline;
+}
+.ops-group {
+  scroll-margin-top: 64px;
+  padding-top: 8px;
+}
+.ops-group + .ops-group {
+  margin-top: 28px;
+  border-top: 1px solid var(--ops-line);
+  padding-top: 24px;
+}
+.ops-group-head {
+  margin-bottom: 4px;
+}
+.ops-group-title {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ops-series-1);
+}
+.ops-group-head .ops-muted {
+  margin: 2px 0 0;
+}

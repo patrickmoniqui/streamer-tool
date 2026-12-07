@@ -50,6 +50,9 @@ function formatTick(t: number, range: DashboardRange): string {
 }
 
 export function formatBucket(t: number, bucketMs: number): string {
+  if (bucketMs >= 86_400_000) {
+    return new Date(t).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+  }
   const options: Intl.DateTimeFormatOptions =
     bucketMs >= 3_600_000
       ? { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }
