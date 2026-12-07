@@ -973,3 +973,17 @@ code.ops-user-sub {
 .ops-users-table td {
   padding-right: 14px;
 }
+
+/* ---- Live trend ---- */
+.ops-trend-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.ops-trend-head .ops-card-title {
+  margin: 0 !important;
+}

@@ -1800,6 +1800,25 @@ async function ensureOpsSchema(db: D1Database): Promise<void> {
 
   await db.batch([
     db.prepare(`
+      CREATE TABLE IF NOT EXISTS overlay_daily_stats (
+        day TEXT PRIMARY KEY NOT NULL,
+        day_start INTEGER NOT NULL,
+        peak_overlays INTEGER NOT NULL,
+        peak_owners INTEGER NOT NULL,
+        avg_overlays REAL NOT NULL,
+        avg_owners REAL NOT NULL,
+        samples INTEGER NOT NULL,
+        unique_owners INTEGER
+      )
+    `),
+    db.prepare(`
+      CREATE TABLE IF NOT EXISTS overlay_daily_owners (
+        day TEXT NOT NULL,
+        owner_key TEXT NOT NULL,
+        PRIMARY KEY (day, owner_key)
+      )
+    `),
+    db.prepare(`
       CREATE TABLE IF NOT EXISTS overlay_concurrency_samples (
         overlay TEXT NOT NULL,
         bucket INTEGER NOT NULL,
@@ -2091,6 +2110,7 @@ async function pruneOpsData(db: D1Database, now: number): Promise<void> {
     db.prepare('DELETE FROM health_checks WHERE checked_at < ?').bind(now - HEALTH_RETENTION_MS),
     db.prepare('DELETE FROM request_stats WHERE bucket < ?').bind(now - CONCURRENCY_RETENTION_MS),
     db.prepare('DELETE FROM client_issue_stats WHERE bucket < ?').bind(now - CONCURRENCY_RETENTION_MS),
+    db.prepare('DELETE FROM overlay_daily_owners WHERE day < ?').bind(trendDayKey(now - TREND_MAX_DAYS * 86_400_000)),
   ]);
 }
 
@@ -2108,7 +2128,7 @@ async function runOpsCron(env: Env, scheduledTime: number): Promise<void> {
     await ensureOpsSchema(db);
     const minute = new Date(scheduledTime).getUTCMinutes();
     const tasks: Array<Promise<unknown>> = [
-      recordConcurrencySample(db, scheduledTime),
+      recordConcurrencySample(db, scheduledTime).then(() => updateDailyTrend(db, scheduledTime)),
       flushRequestCounters(env),
     ];
 
@@ -3001,6 +3021,225 @@ async function fetchLiveOverlaySummary(db: D1Database): Promise<LiveOverlaySumma
     })),
     windowSeconds: OVERLAY_PRESENCE_LIVE_MS / 1000,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Daily trend: one row per day (peak, average and unique live streamers),
+// rolled up every minute from the samples and kept for good, so the trend
+// reaches past the 35 days the minute samples are kept.
+// ---------------------------------------------------------------------------
+
+/** Days start at midnight here, where most streamers using the tool are. */
+const TREND_TIMEZONE = 'America/Toronto';
+const TREND_MAX_DAYS = 400;
+
+function trendDayKey(t: number): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: TREND_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(t));
+}
+
+/** Milliseconds between UTC and TREND_TIMEZONE at time t. */
+function trendOffsetMs(t: number): number {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: TREND_TIMEZONE,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: 'numeric',
+      second: 'numeric',
+    })
+      .formatToParts(new Date(t))
+      .map((part) => [part.type, Number(part.value)]),
+  );
+  const asUtc = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
+  return asUtc - Math.floor(t / 1000) * 1000;
+}
+
+/** UTC time of local midnight starting `day` (YYYY-MM-DD). */
+function trendDayStart(day: string): number {
+  const [year, month, date] = day.split('-').map(Number);
+  const guess = Date.UTC(year, month - 1, date);
+  const first = guess - trendOffsetMs(guess);
+  // Recheck once: the offset at midnight can differ from noon-UTC's on DST days.
+  return guess - trendOffsetMs(first);
+}
+
+function nextTrendDay(day: string): string {
+  const [year, month, date] = day.split('-').map(Number);
+  return new Date(Date.UTC(year, month - 1, date + 1)).toISOString().slice(0, 10);
+}
+
+/** Rebuilds one day's row from the minute samples (and the owners seen, when tracked). */
+function upsertTrendDay(db: D1Database, day: string, countOwners: boolean): D1PreparedStatement {
+  const start = trendDayStart(day);
+  const end = trendDayStart(nextTrendDay(day));
+  return db
+    .prepare(
+      `
+        INSERT INTO overlay_daily_stats
+          (day, day_start, peak_overlays, peak_owners, avg_overlays, avg_owners, samples, unique_owners)
+        SELECT ?1, ?2, MAX(overlays), MAX(owners), AVG(overlays), AVG(owners), COUNT(*),
+          ${countOwners ? '(SELECT COUNT(*) FROM overlay_daily_owners WHERE day = ?1)' : 'NULL'}
+        FROM overlay_concurrency_samples
+        WHERE overlay = 'all' AND bucket >= ?2 AND bucket < ?3
+        HAVING COUNT(*) > 0
+        ON CONFLICT(day) DO UPDATE SET
+          day_start = excluded.day_start,
+          peak_overlays = excluded.peak_overlays,
+          peak_owners = excluded.peak_owners,
+          avg_overlays = excluded.avg_overlays,
+          avg_owners = excluded.avg_owners,
+          samples = excluded.samples,
+          unique_owners = COALESCE(excluded.unique_owners, overlay_daily_stats.unique_owners)
+      `,
+    )
+    .bind(day, start, end);
+}
+
+/** Runs each minute after the sample: notes who is live today and refreshes today's row. */
+async function updateDailyTrend(db: D1Database, now: number): Promise<void> {
+  const day = trendDayKey(now);
+  await db.batch([
+    db
+      .prepare(
+        `
+          INSERT OR IGNORE INTO overlay_daily_owners (day, owner_key)
+          SELECT ?, owner_key FROM overlay_presence WHERE last_seen >= ? GROUP BY owner_key
+        `,
+      )
+      .bind(day, now - OVERLAY_PRESENCE_LIVE_MS),
+    upsertTrendDay(db, day, true),
+  ]);
+}
+
+/**
+ * Fills days that have minute samples but no daily row yet (the samples from
+ * before the trend existed). Unique streamers stay unknown for those days.
+ */
+async function backfillDailyTrend(db: D1Database, now: number): Promise<void> {
+  const row = await db
+    .prepare(
+      `
+        SELECT
+          (SELECT MIN(bucket) FROM overlay_concurrency_samples WHERE overlay = 'all') AS first_sample,
+          (SELECT GROUP_CONCAT(day) FROM overlay_daily_stats WHERE day_start >= ?) AS known
+      `,
+    )
+    .bind(now - CONCURRENCY_RETENTION_MS - 2 * 86_400_000)
+    .first<{ first_sample: number | null; known: string | null }>();
+
+  if (!row?.first_sample) return;
+
+  const known = new Set((row.known ?? '').split(',').filter(Boolean));
+  const today = trendDayKey(now);
+  const missing: string[] = [];
+
+  for (let day = trendDayKey(row.first_sample); day < today && missing.length < 60; day = nextTrendDay(day)) {
+    if (!known.has(day)) missing.push(day);
+  }
+
+  if (missing.length) {
+    await db.batch(missing.map((day) => upsertTrendDay(db, day, false)));
+  }
+}
+
+/** Admin-only: daily live streamer trend, plus this week against last week. */
+async function handleAnalyticsTrend(request: Request, env: Env): Promise<Response> {
+  const headers = buildAnalyticsCorsHeaders();
+  headers.set('Cache-Control', 'no-store');
+  const db = getAnalyticsDb(env);
+
+  if (request.method !== 'GET') {
+    return new Response('Method not allowed', { status: 405, headers });
+  }
+
+  if (!db) {
+    return jsonResponse({ error: 'Analytics storage is not configured.' }, headers, 503);
+  }
+
+  const access = await getAnalyticsAccess(request, env);
+
+  if (!access.ok) {
+    return jsonResponse({ error: access.error }, headers, access.status);
+  }
+
+  const days = getInteger(new URL(request.url).searchParams.get('days'), 90, 7, 365);
+  const now = Date.now();
+  const today = trendDayKey(now);
+  const startDay = trendDayKey(now - (days - 1) * 86_400_000);
+  const weekStart = trendDayKey(now - 6 * 86_400_000);
+  const previousWeekStart = trendDayKey(now - 13 * 86_400_000);
+
+  try {
+    await ensureOpsSchema(db);
+    await backfillDailyTrend(db, now);
+    await updateDailyTrend(db, now);
+    const [daily, weeks, firstTracked] = await db.batch<Record<string, unknown>>([
+      db
+        .prepare(
+          `
+            SELECT day, day_start, peak_overlays, peak_owners, avg_overlays, avg_owners, unique_owners
+            FROM overlay_daily_stats
+            WHERE day >= ?
+            ORDER BY day
+          `,
+        )
+        .bind(startDay),
+      db
+        .prepare(
+          `
+            SELECT
+              (SELECT COUNT(DISTINCT owner_key) FROM overlay_daily_owners WHERE day >= ?1) AS this_week,
+              (SELECT COUNT(DISTINCT owner_key) FROM overlay_daily_owners WHERE day >= ?2 AND day < ?1) AS last_week,
+              (SELECT MAX(peak_owners) FROM overlay_daily_stats WHERE day >= ?1) AS this_week_peak,
+              (SELECT MAX(peak_owners) FROM overlay_daily_stats WHERE day >= ?2 AND day < ?1) AS last_week_peak
+          `,
+        )
+        .bind(weekStart, previousWeekStart),
+      db.prepare('SELECT MIN(day) AS first_day FROM overlay_daily_owners'),
+    ]);
+    const week = weeks.results?.[0] ?? {};
+    const firstUniqueDay = (firstTracked.results?.[0]?.first_day as string | null) ?? null;
+    // Last week's unique count is only meaningful if tracking covered all of it.
+    const lastWeekComplete = firstUniqueDay !== null && firstUniqueDay <= previousWeekStart;
+
+    return jsonResponse(
+      {
+        generatedAt: now,
+        days,
+        timezone: TREND_TIMEZONE,
+        today,
+        todayStart: trendDayStart(today),
+        firstUniqueDay,
+        points: (daily.results ?? []).map((row) => ({
+          day: String(row.day),
+          t: getCount(row.day_start),
+          peakOverlays: getCount(row.peak_overlays),
+          peakOwners: getCount(row.peak_owners),
+          avgOverlays: Math.round(Number(row.avg_overlays ?? 0) * 10) / 10,
+          avgOwners: Math.round(Number(row.avg_owners ?? 0) * 10) / 10,
+          uniqueOwners: row.unique_owners === null || row.unique_owners === undefined ? null : getCount(row.unique_owners),
+        })),
+        week: {
+          uniqueOwners: getCount(week.this_week),
+          previousUniqueOwners: lastWeekComplete ? getCount(week.last_week) : null,
+          peakOwners: getCount(week.this_week_peak),
+          previousPeakOwners:
+            week.last_week_peak === null || week.last_week_peak === undefined ? null : getCount(week.last_week_peak),
+        },
+      },
+      headers,
+    );
+  } catch {
+    return jsonResponse({ error: 'Unable to load the trend.' }, headers, 500);
+  }
 }
 
 const USERS_LIMIT = 300;
@@ -4593,6 +4832,10 @@ async function routeRequest(request: Request, env: Env, ctx: ExecutionContext): 
 
     if (url.pathname.startsWith('/api/game-score-profiles/')) {
       return handlePublicGameScoreProfile(request, env);
+    }
+
+    if (url.pathname === '/api/analytics/trend') {
+      return handleAnalyticsTrend(request, env);
     }
 
     if (url.pathname === '/api/analytics/users') {

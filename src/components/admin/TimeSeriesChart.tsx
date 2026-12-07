@@ -5,7 +5,16 @@ const HEIGHT = 260;
 const MARGIN = { top: 16, right: 104, bottom: 30, left: 40 };
 const LABEL_GAP = 15;
 
-export type TimePoint = { t: number } & Record<string, number>;
+/** A series value may be missing (null/undefined): drawn as a gap, shown as "—". */
+export type TimePoint = { t: number } & Record<string, number | null | undefined>;
+
+function has(point: TimePoint, key: string): boolean {
+  return typeof point[key] === 'number';
+}
+
+function show(point: TimePoint, key: string): string {
+  return has(point, key) ? (point[key] as number).toLocaleString() : '—';
+}
 
 export interface ChartSeries {
   key: string;
@@ -91,6 +100,7 @@ export function TimeSeriesChart({
   ariaLabel,
   emptyText,
   aggregateNote,
+  formatTime,
 }: {
   points: TimePoint[];
   series: readonly ChartSeries[];
@@ -104,6 +114,8 @@ export function TimeSeriesChart({
   emptyText: string;
   /** Tooltip footnote when one point stands for several minutes. */
   aggregateNote?: string;
+  /** Overrides the tooltip/table time label, e.g. a calendar day. */
+  formatTime?: (t: number) => string;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(720);
@@ -120,7 +132,7 @@ export function TimeSeriesChart({
   const startAt = endAt - rangeMs;
   const innerWidth = width - MARGIN.left - MARGIN.right;
   const innerHeight = HEIGHT - MARGIN.top - MARGIN.bottom;
-  const highest = Math.max(0, ...points.flatMap((point) => series.map((item) => point[item.key] ?? 0)));
+  const highest = Math.max(0, ...points.flatMap((point) => series.map((item) => (point[item.key] as number) ?? 0)));
   const scale = niceScale(highest);
   const x = (t: number) => MARGIN.left + ((t - startAt) / rangeMs) * innerWidth;
   const y = (value: number) => MARGIN.top + innerHeight - (value / scale.max) * innerHeight;
@@ -130,8 +142,19 @@ export function TimeSeriesChart({
   const parts = useMemo(() => segments(points, bucketMs), [points, bucketMs]);
   const last = points[points.length - 1];
 
-  const linePath = (key: string, part: TimePoint[]) =>
-    part.map((point, index) => `${index ? 'L' : 'M'}${x(point.t).toFixed(1)},${y(point[key] ?? 0).toFixed(1)}`).join('');
+  const linePath = (key: string, part: TimePoint[]) => {
+    let path = '';
+    let drawing = false;
+    for (const point of part) {
+      if (!has(point, key)) {
+        drawing = false;
+        continue;
+      }
+      path += `${drawing ? 'L' : 'M'}${x(point.t).toFixed(1)},${y(point[key] as number).toFixed(1)}`;
+      drawing = true;
+    }
+    return path;
+  };
   const areaPath = (key: string, part: TimePoint[]) =>
     `${linePath(key, part)}L${x(part[part.length - 1].t).toFixed(1)},${y(0)}L${x(part[0].t).toFixed(1)},${y(0)}Z`;
 
@@ -150,7 +173,7 @@ export function TimeSeriesChart({
   const tooltipLeft = hovered ? Math.min(Math.max(x(hovered.t), 90), width - 90) : 0;
   const labelYs = last
     ? spreadLabels(
-        series.map((item) => y(last[item.key] ?? 0)),
+        series.map((item) => y((last[item.key] as number) ?? 0)),
         MARGIN.top + 4,
         MARGIN.top + innerHeight - 4,
       )
@@ -202,26 +225,36 @@ export function TimeSeriesChart({
               {drawOrder.map((item) => (
                 <path key={item.key} className={`ops-line ${item.className}`} d={linePath(item.key, part)} />
               ))}
-              {part.length === 1
-                ? drawOrder.map((item) => (
+              {/* A value with no neighbour on either side has no line, so give it a dot. */}
+              {drawOrder.flatMap((item) =>
+                part
+                  .filter(
+                    (point, index) =>
+                      has(point, item.key) &&
+                      !(index > 0 && has(part[index - 1], item.key)) &&
+                      !(index < part.length - 1 && has(part[index + 1], item.key)),
+                  )
+                  .map((point) => (
                     <circle
-                      key={item.key}
+                      key={`${item.key}-${point.t}`}
                       className={`ops-dot ${item.className}`}
-                      cx={x(part[0].t)}
-                      cy={y(part[0][item.key] ?? 0)}
+                      cx={x(point.t)}
+                      cy={y(point[item.key] as number)}
                       r={4}
                     />
-                  ))
-                : null}
+                  )),
+              )}
             </g>
           ))}
 
           {last
-            ? series.map((item, index) => (
-                <text key={item.key} className="ops-direct-label" x={x(last.t) + 8} y={labelYs[index] + 4}>
-                  {(last[item.key] ?? 0).toLocaleString()} {item.unit}
-                </text>
-              ))
+            ? series.map((item, index) =>
+                has(last, item.key) ? (
+                  <text key={item.key} className="ops-direct-label" x={x(last.t) + 8} y={labelYs[index] + 4}>
+                    {show(last, item.key)} {item.unit}
+                  </text>
+                ) : null,
+              )
             : null}
 
           {hovered ? (
@@ -233,12 +266,12 @@ export function TimeSeriesChart({
                 y1={MARGIN.top}
                 y2={MARGIN.top + innerHeight}
               />
-              {drawOrder.map((item) => (
+              {drawOrder.filter((item) => has(hovered, item.key)).map((item) => (
                 <circle
                   key={item.key}
                   className={`ops-dot ${item.className}`}
                   cx={x(hovered.t)}
-                  cy={y(hovered[item.key] ?? 0)}
+                  cy={y(hovered[item.key] as number)}
                   r={4.5}
                 />
               ))}
@@ -258,12 +291,12 @@ export function TimeSeriesChart({
 
         {hovered ? (
           <div className="ops-tooltip" style={{ left: tooltipLeft }} role="status">
-            <p className="ops-tooltip-time">{formatBucket(hovered.t, bucketMs)}</p>
+            <p className="ops-tooltip-time">{formatTime ? formatTime(hovered.t) : formatBucket(hovered.t, bucketMs)}</p>
             {series.map((item) => (
               <p key={item.key} className={`ops-tooltip-row ${item.className}`}>
                 <i />
                 <span>{item.label}</span>
-                <strong>{(hovered[item.key] ?? 0).toLocaleString()}</strong>
+                <strong>{show(hovered, item.key)}</strong>
               </p>
             ))}
             {bucketMs > 60_000 && aggregateNote ? <p className="ops-tooltip-note">{aggregateNote}</p> : null}
@@ -289,9 +322,9 @@ export function TimeSeriesChart({
               <tbody>
                 {[...points].reverse().map((point) => (
                   <tr key={point.t}>
-                    <td>{formatBucket(point.t, bucketMs)}</td>
+                    <td>{formatTime ? formatTime(point.t) : formatBucket(point.t, bucketMs)}</td>
                     {series.map((item) => (
-                      <td key={item.key}>{(point[item.key] ?? 0).toLocaleString()}</td>
+                      <td key={item.key}>{show(point, item.key)}</td>
                     ))}
                   </tr>
                 ))}

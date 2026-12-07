@@ -228,6 +228,51 @@ export async function fetchOpsDashboard(
   return body;
 }
 
+export interface TrendPoint {
+  day: string;
+  t: number;
+  peakOverlays: number;
+  peakOwners: number;
+  avgOverlays: number;
+  avgOwners: number;
+  /** null for days from before unique streamers were tracked. */
+  uniqueOwners: number | null;
+}
+
+export interface LiveTrend {
+  generatedAt: number;
+  days: number;
+  timezone: string;
+  today: string;
+  todayStart: number;
+  firstUniqueDay: string | null;
+  points: TrendPoint[];
+  week: {
+    uniqueOwners: number;
+    previousUniqueOwners: number | null;
+    peakOwners: number;
+    previousPeakOwners: number | null;
+  };
+}
+
+/** Daily live streamer trend (peak, average, unique) for the last `days` days. */
+export async function fetchLiveTrend(token: string, days: number, signal?: AbortSignal): Promise<LiveTrend> {
+  const url = new URL(`${getApiBaseUrl()}/analytics/trend`, window.location.origin);
+  url.searchParams.set('days', String(days));
+  const response = await fetch(url, {
+    headers: { Authorization: `Bearer ${token.trim()}`, Accept: 'application/json' },
+    credentials: 'omit',
+    signal,
+  });
+  const body = (await response.json().catch(() => null)) as (LiveTrend & { error?: string }) | null;
+
+  if (!response.ok || !body) {
+    throw new Error(body?.error ?? `Trend request failed with ${response.status}.`);
+  }
+
+  return body;
+}
+
 export interface UserPlace {
   at: number;
   country: string | null;

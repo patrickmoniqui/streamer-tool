@@ -16,6 +16,7 @@ import { TwitchConnection } from '../components/TwitchConnection';
 import { ConcurrencyChart, formatBucket } from '../components/admin/ConcurrencyChart';
 import { ErrorsSection } from '../components/admin/ErrorsSection';
 import { UsersSection } from '../components/admin/UsersSection';
+import { LiveTrendCard } from '../components/admin/LiveTrendCard';
 import {
   getBrowserTwitchIdentity,
   getTwitchConnectToken,
@@ -630,6 +631,8 @@ export function AdminPage() {
             <div className="ops-skeleton" />
           )}
         </div>
+
+        <LiveTrendCard credential={credential} />
 
         <div className="ops-grid-2">
           <div className="ops-card">
