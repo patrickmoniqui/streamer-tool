@@ -16,6 +16,8 @@ interface AnalyticsEventPayload {
   eventType: AnalyticsEventType;
   installId: string;
   pathname: string;
+  /** This page's URL (in OBS, the overlay link), without access tokens; for admin debugging. */
+  url: string | null;
   settings: {
     hasUnlock: boolean;
     goalAnimation: OverlayConfig['goalAnimation'];
@@ -36,6 +38,32 @@ interface TrackAnalyticsEventOptions {
   installId?: string | null;
   pathname?: string;
   search?: string;
+}
+
+// Never reported: query parameters that grant access.
+const SECRET_URL_PARAMS = ['unlock', 'token', 'access_token', 'code', 'key'];
+
+/** Set by the admin "Open" button: the page reproduces a streamer's setup without counting as them. */
+export const ADMIN_PREVIEW_PARAM = 'adminPreview';
+
+function isAdminPreview(): boolean {
+  try {
+    return new URLSearchParams(window.location.search).has(ADMIN_PREVIEW_PARAM);
+  } catch {
+    return false;
+  }
+}
+
+/** The current page URL without secrets, so the admin can open a streamer's exact setup. */
+function getReportedPageUrl(): string | null {
+  try {
+    const url = new URL(window.location.href);
+    for (const name of SECRET_URL_PARAMS) url.searchParams.delete(name);
+    url.hash = '';
+    return url.toString().slice(0, 1000);
+  } catch {
+    return null;
+  }
 }
 
 function getLocalStorage(): Storage | null {
@@ -74,6 +102,7 @@ function buildEventPayload(
     eventType,
     installId,
     pathname,
+    url: getReportedPageUrl(),
     settings: {
       hasUnlock: Boolean(config.unlockToken),
       goalAnimation: config.goalAnimation,
@@ -134,6 +163,10 @@ export async function trackAnalyticsEvent(
   config: OverlayConfig,
   options: TrackAnalyticsEventOptions = {},
 ): Promise<void> {
+  if (isAdminPreview()) {
+    return;
+  }
+
   const installId =
     options.installId?.trim() ||
     getInstallIdFromSearch(options.search) ||
@@ -271,6 +304,10 @@ function watchOverlayErrors(heartbeatUrl: string): () => void {
  * instance is gone.
  */
 export function startOverlayHeartbeat(options: OverlayHeartbeatOptions): () => void {
+  if (isAdminPreview()) {
+    return () => undefined;
+  }
+
   const instanceId = createInstallId();
   const url = `${getApiBaseUrl()}/analytics/heartbeat`;
   const basePayload = {
@@ -279,6 +316,7 @@ export function startOverlayHeartbeat(options: OverlayHeartbeatOptions): () => v
     installId: options.installId?.trim() || null,
     channel: options.channel?.trim().toLowerCase() || null,
     profileId: options.profileId?.trim() || null,
+    url: getReportedPageUrl(),
   };
   let stopped = false;
   const stopWatching = watchOverlayErrors(url);

@@ -237,6 +237,8 @@ export interface UserPlace {
   browser: string | null;
   platform: string | null;
   path: string | null;
+  /** The page URL itself (overlay link in OBS), secrets removed; null before URLs were recorded. */
+  url?: string | null;
 }
 
 /** What an install's overlay runs, from its latest load (or the link it copied). */
@@ -269,7 +271,14 @@ export interface AdminUser {
   /** Where the settings page was last opened. */
   setup: UserPlace | null;
   settings?: UserSettings | null;
-  live: Array<{ overlay: string; since: number; lastSeen: number; issues: number; lastIssue: string | null }>;
+  live: Array<{
+    overlay: string;
+    since: number;
+    lastSeen: number;
+    issues: number;
+    lastIssue: string | null;
+    url?: string | null;
+  }>;
 }
 
 export interface AdminUsers {

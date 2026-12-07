@@ -209,6 +209,8 @@ interface AnalyticsEventRecord {
   layout: string;
   mode: string;
   pathname: string;
+  /** Full page URL the event came from (the OBS overlay link), unlock token removed. */
+  pageUrl: string | null;
   playoffsOnly: number;
   platform: string;
   recordedAt: number;
@@ -599,6 +601,7 @@ function parseAnalyticsEventRecord(
       getAllowedString(settings.layout, ANALYTICS_LAYOUTS) ?? 'compact',
     mode: getAllowedString(settings.mode, ANALYTICS_MODES) ?? 'auto',
     pathname: getOptionalString(eventPayload.pathname, '/', 120) ?? '/',
+    pageUrl: normalizePageUrl((eventPayload as { url?: unknown }).url),
     playoffsOnly: getBooleanFlag(settings.playoffsOnly),
     platform: inferPlatform(userAgent),
     recordedAt: Date.now(),
@@ -626,11 +629,30 @@ async function getAnalyticsTableColumns(db: D1Database): Promise<Set<string>> {
 }
 
 const ANALYTICS_SPORTS = new Set(['nhl', 'soccer']);
+const PAGE_URL_MAX_LENGTH = 1000;
+// Query parameters that grant access; never stored.
+const PAGE_URL_SECRET_PARAMS = ['unlock', 'token', 'access_token', 'code', 'key'];
+
+/** The page URL a client reported, for debugging: http(s) only, secrets dropped, capped. */
+function normalizePageUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || !value || value.length > 4000) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    for (const name of PAGE_URL_SECRET_PARAMS) url.searchParams.delete(name);
+    url.hash = '';
+    const text = url.toString();
+    return text.length <= PAGE_URL_MAX_LENGTH ? text : null;
+  } catch {
+    return null;
+  }
+}
 // Settings added after the table was first created; nullable, so old rows read as unknown.
 const ANALYTICS_SETTING_COLUMNS: Array<[string, string]> = [
   ['sport', 'TEXT'],
   ['goal_animation', 'TEXT'],
   ['muted', 'INTEGER'],
+  ['page_url', 'TEXT'],
 ];
 
 async function ensureAnalyticsSettingColumns(db: D1Database, columns: Set<string>): Promise<Set<string>> {
@@ -1463,8 +1485,8 @@ async function handleAnalyticsEvent(
       insertBindings.push(analyticsEvent.platform);
     }
 
-    insertColumns.push('sport', 'goal_animation', 'muted');
-    insertBindings.push(analyticsEvent.sport, analyticsEvent.goalAnimation, analyticsEvent.muted);
+    insertColumns.push('sport', 'goal_animation', 'muted', 'page_url');
+    insertBindings.push(analyticsEvent.sport, analyticsEvent.goalAnimation, analyticsEvent.muted, analyticsEvent.pageUrl);
 
     const placeholders = insertColumns.map(() => '?').join(', ');
 
@@ -1546,6 +1568,8 @@ async function ensureOverlayPresenceSchema(db: D1Database): Promise<void> {
     ['city', 'TEXT'],
     ['platform', 'TEXT'],
     ['browser', 'TEXT'],
+    // The overlay's own URL, for opening a streamer's exact setup.
+    ['page_url', 'TEXT'],
   ].filter(([name]) => !existing.has(name));
 
   for (const [name, definition] of additions) {
@@ -1692,8 +1716,8 @@ async function handleOverlayHeartbeat(
           `
             INSERT INTO overlay_presence (
               instance_id, overlay, owner_key, channel, install_id, started_at, last_seen,
-              issue_count, last_issue, last_issue_at, country, region, city, platform, browser
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              issue_count, last_issue, last_issue_at, country, region, city, platform, browser, page_url
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(instance_id) DO UPDATE SET
               overlay = excluded.overlay,
               owner_key = excluded.owner_key,
@@ -1707,7 +1731,8 @@ async function handleOverlayHeartbeat(
               region = excluded.region,
               city = excluded.city,
               platform = excluded.platform,
-              browser = excluded.browser
+              browser = excluded.browser,
+              page_url = COALESCE(excluded.page_url, overlay_presence.page_url)
           `,
         )
         .bind(
@@ -1726,6 +1751,7 @@ async function handleOverlayHeartbeat(
           place.city,
           place.platform,
           place.browser,
+          normalizePageUrl(payload.url),
         )
         .run();
     }
@@ -3420,6 +3446,7 @@ async function handleAnalyticsUsers(request: Request, env: Env): Promise<Respons
       'sport',
       'goal_animation',
       'muted',
+      'page_url',
     ]
       .map(col)
       .join(', ');
@@ -3459,7 +3486,7 @@ async function handleAnalyticsUsers(request: Request, env: Env): Promise<Respons
       db.prepare(
         `
           SELECT instance_id, overlay, owner_key, channel, install_id, started_at, last_seen,
-            issue_count, last_issue, last_issue_at, country, region, city, platform, browser
+            issue_count, last_issue, last_issue_at, country, region, city, platform, browser, page_url
           FROM overlay_presence
           ORDER BY last_seen DESC
           LIMIT ${USERS_LIMIT}
@@ -3479,6 +3506,7 @@ async function handleAnalyticsUsers(request: Request, env: Env): Promise<Respons
             browser: text(row.browser_family ?? row.browser),
             platform: text(row.platform),
             path: text(row.pathname),
+            url: text(row.page_url),
           }
         : null;
     const flag = (value: unknown) => (value === null || value === undefined ? null : getCount(value) === 1);
@@ -3515,7 +3543,14 @@ async function handleAnalyticsUsers(request: Request, env: Env): Promise<Respons
       overlay: ReturnType<typeof place>;
       setup: ReturnType<typeof place>;
       settings: ReturnType<typeof settingsOf>;
-      live: Array<{ overlay: string; since: number; lastSeen: number; issues: number; lastIssue: string | null }>;
+      live: Array<{
+        overlay: string;
+        since: number;
+        lastSeen: number;
+        issues: number;
+        lastIssue: string | null;
+        url: string | null;
+      }>;
     };
     const users = new Map<string, UserRow>();
 
@@ -3565,7 +3600,12 @@ async function handleAnalyticsUsers(request: Request, env: Env): Promise<Respons
 
       // The heartbeat is the freshest word on where the overlay runs.
       if (row.country && (!user.overlay || lastSeen >= user.overlay.at)) {
-        user.overlay = { ...place(row)!, network: user.overlay?.network ?? null, path: user.overlay?.path ?? null };
+        user.overlay = {
+          ...place(row)!,
+          network: user.overlay?.network ?? null,
+          path: user.overlay?.path ?? null,
+          url: text(row.page_url) ?? user.overlay?.url ?? null,
+        };
       }
 
       if (lastSeen >= liveCutoff) {
@@ -3575,6 +3615,7 @@ async function handleAnalyticsUsers(request: Request, env: Env): Promise<Respons
           lastSeen,
           issues: getCount(row.issue_count),
           lastIssue: text(row.last_issue),
+          url: text(row.page_url),
         });
       }
     }

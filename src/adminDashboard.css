@@ -1161,3 +1161,39 @@ code.ops-user-sub {
   box-shadow: 0 0 0 1px var(--ops-line);
   flex: none;
 }
+
+/* ---- Users: exact URLs ---- */
+.ops-users-detail .ops-user-urls {
+  grid-column: 1 / -1;
+}
+.ops-user-urls ul {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.ops-user-url {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+}
+.ops-user-url-label {
+  font-size: 0.78rem;
+  color: var(--ops-unknown);
+}
+.ops-user-url-text {
+  font-size: 0.78rem;
+  word-break: break-all;
+  white-space: normal;
+}
+.ops-user-url-actions {
+  display: inline-flex;
+  gap: 6px;
+}
+.ops-user-url-actions .secondary-button {
+  padding: 4px 10px;
+  font-size: 0.78rem;
+  text-decoration: none;
+}

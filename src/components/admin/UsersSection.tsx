@@ -6,6 +6,7 @@ import {
   type UserPlace,
   type UserSettings,
 } from '../../lib/adminAnalytics';
+import { ADMIN_PREVIEW_PARAM } from '../../lib/analytics';
 
 const LIVE_OVERLAY_LABELS: Record<string, string> = {
   'game-score': 'Game score',
@@ -120,6 +121,7 @@ function searchText(user: AdminUser): string {
     settings?.layout,
     settings?.goalAnimation,
     ...user.live.map((entry) => entry.lastIssue),
+    ...getUserUrls(user).map((entry) => entry.url),
   ]
     .filter(Boolean)
     .join(' ')
@@ -174,6 +176,62 @@ function PlaceDetail({ title, place, formatAge, now }: { title: string; place: U
         </>
       ) : null}
     </Detail>
+  );
+}
+
+/** The URLs an install was seen on: live overlays first, then its latest OBS load, then the settings page. */
+function getUserUrls(user: AdminUser): Array<{ label: string; url: string }> {
+  const found: Array<{ label: string; url: string }> = [];
+  const add = (label: string, url: string | null | undefined) => {
+    if (url && !found.some((entry) => entry.url === url)) found.push({ label, url });
+  };
+  for (const entry of user.live) add(`Live ${LIVE_OVERLAY_LABELS[entry.overlay] ?? entry.overlay}`, entry.url);
+  add('Overlay in OBS', user.overlay?.url);
+  add('Settings page', user.setup?.url);
+  return found;
+}
+
+/** Same page, marked so opening it doesn't count as that streamer's load or heartbeat. */
+function toPreviewUrl(url: string): string {
+  try {
+    const preview = new URL(url);
+    preview.searchParams.set(ADMIN_PREVIEW_PARAM, '1');
+    return preview.toString();
+  } catch {
+    return url;
+  }
+}
+
+function UrlRow({ label: title, url }: { label: string; url: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <li className="ops-user-url">
+      <span className="ops-user-url-label">{title}</span>
+      <code className="ops-user-url-text">{url}</code>
+      <span className="ops-user-url-actions">
+        <button
+          type="button"
+          className="secondary-button"
+          onClick={() => {
+            void navigator.clipboard?.writeText(url).then(() => {
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 1500);
+            });
+          }}
+        >
+          {copied ? 'Copied' : 'Copy'}
+        </button>
+        <a
+          className="secondary-button"
+          href={toPreviewUrl(url)}
+          target="_blank"
+          rel="noreferrer noopener"
+          title="Opens without counting as this streamer's load"
+        >
+          Open
+        </a>
+      </span>
+    </li>
   );
 }
 
@@ -398,6 +456,22 @@ export function UsersSection({
                                   {formatAge(user.lastSeen, now)}
                                 </span>
                               </Detail>
+                              <div className="ops-user-urls">
+                                <dt>URLs</dt>
+                                <dd>
+                                  {getUserUrls(user).length ? (
+                                    <ul>
+                                      {getUserUrls(user).map((entry) => (
+                                        <UrlRow key={entry.url} label={entry.label} url={entry.url} />
+                                      ))}
+                                    </ul>
+                                  ) : (
+                                    <span className="ops-muted">
+                                      Not recorded yet: URLs are sent from the next time this overlay loads.
+                                    </span>
+                                  )}
+                                </dd>
+                              </div>
                               {user.live.length ? (
                                 <Detail label="Live overlays">
                                   {user.live.map((entry) => (
