@@ -24,7 +24,6 @@ import {
 import { findNextGame, findPreviousFinalGame } from '../lib/gameSelection';
 import { useOverlayData } from '../lib/useOverlayData';
 import {
-  MAX_REFRESH_SECONDS,
   MIN_REFRESH_SECONDS,
   SPORT_OPTIONS,
   buildOverlayUrl,
@@ -115,10 +114,11 @@ export function SettingsPage() {
   const versionLabel = __APP_BUILD_NUMBER__
     ? `v${__APP_VERSION__} · build ${__APP_BUILD_NUMBER__}`
     : `v${__APP_VERSION__}`;
-  // "Playoffs only" was removed from setup; old links that carry it still work.
+  // "Playoffs only" and the refresh slider were removed from setup; old links that carry them still work.
   const [config, setConfig] = useState<OverlayConfig>(() => ({
     ...parseConfig(window.location.search),
     playoffsOnly: false,
+    refreshSeconds: MIN_REFRESH_SECONDS,
   }));
   const [installId] = useState(() => getAnalyticsInstallId());
   const [developerMode, setDeveloperMode] = useState(false);
@@ -238,7 +238,7 @@ export function SettingsPage() {
         return fetchMyGameScoreProfile(controller.signal).then((profile) => {
           if (profile) {
             setSavedProfile(profile);
-            setConfig({ ...profile.config, playoffsOnly: false });
+            setConfig({ ...profile.config, playoffsOnly: false, refreshSeconds: MIN_REFRESH_SECONDS });
           }
         });
       })
@@ -645,7 +645,7 @@ export function SettingsPage() {
             <summary>
               <span className="advanced-options-title">Advanced options</span>
               <span className="advanced-options-hint">
-                Style, layout, goal animation, refresh, clock, sound
+                Style, layout, goal animation, clock, sound
               </span>
             </summary>
             <div className="advanced-options-body">
@@ -713,32 +713,6 @@ export function SettingsPage() {
             </small>
           </label>
 
-          <div className="field">
-            <div className="field-header">
-              <span>Refresh</span>
-              <span className="field-value">{config.refreshSeconds}s</span>
-            </div>
-            <input
-              className="range-input"
-              type="range"
-              min={String(MIN_REFRESH_SECONDS)}
-              max={String(MAX_REFRESH_SECONDS)}
-              step="1"
-              value={config.refreshSeconds}
-              onChange={(event) =>
-                setConfig((current) => ({
-                  ...current,
-                  refreshSeconds: Number(event.target.value),
-                }))
-              }
-            />
-            <small className="field-hint">
-              Controls how often the overlay checks for score updates. The minimum
-              is {MIN_REFRESH_SECONDS}s to protect the Worker request budget. Live
-              games temporarily check faster so goal animations appear sooner.
-            </small>
-          </div>
-
           <label className="toggle">
             <input
               type="checkbox"
@@ -756,15 +730,15 @@ export function SettingsPage() {
           <label className="toggle">
             <input
               type="checkbox"
-              checked={config.muted}
+              checked={!config.muted}
               onChange={(event) =>
                 setConfig((current) => ({
                   ...current,
-                  muted: event.target.checked,
+                  muted: !event.target.checked,
                 }))
               }
             />
-            <span>Mute goal horn</span>
+            <span>Goal horn sound</span>
           </label>
 
           {canUseTestingTools ? (

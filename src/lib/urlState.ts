@@ -14,7 +14,8 @@ export const DEFAULT_CONFIG: OverlayConfig = {
   refreshSeconds: MIN_REFRESH_SECONDS,
   playoffsOnly: false,
   showClock: true,
-  muted: false,
+  // Goal horn sound is off unless the streamer turns it on.
+  muted: true,
   showCredit: true,
 };
 
@@ -188,13 +189,10 @@ export function mergeConfigOverrides(
 
 export function buildOverlayUrl(config: OverlayConfig): string {
   const overlayUrl = new URL('./overlay.html', window.location.href);
-  const refreshSeconds = normalizeRefreshSeconds(String(config.refreshSeconds));
-
   overlayUrl.searchParams.set('style', config.style);
   overlayUrl.searchParams.set('sport', config.sport);
   overlayUrl.searchParams.set('layout', config.layout);
   overlayUrl.searchParams.set('goalAnimation', config.goalAnimation);
-  overlayUrl.searchParams.set('refresh', String(refreshSeconds));
   if (config.playoffsOnly) overlayUrl.searchParams.set('playoffs', '1');
   overlayUrl.searchParams.set('clock', config.showClock ? '1' : '0');
   overlayUrl.searchParams.set('mute', config.muted ? '1' : '0');
@@ -212,13 +210,10 @@ export function buildOverlayUrl(config: OverlayConfig): string {
 
 export function buildLiveGoalOverlayUrl(config: OverlayConfig): string {
   const overlayUrl = new URL('./live-goal/overlay.html', window.location.href);
-  const refreshSeconds = normalizeRefreshSeconds(String(config.refreshSeconds));
-
   overlayUrl.searchParams.set('style', config.style);
   overlayUrl.searchParams.set('sport', config.sport);
   overlayUrl.searchParams.set('layout', config.layout);
   overlayUrl.searchParams.set('goalAnimation', config.goalAnimation);
-  overlayUrl.searchParams.set('refresh', String(refreshSeconds));
   if (config.playoffsOnly) overlayUrl.searchParams.set('playoffs', '1');
   overlayUrl.searchParams.set('clock', config.showClock ? '1' : '0');
   overlayUrl.searchParams.set('mute', config.muted ? '1' : '0');
