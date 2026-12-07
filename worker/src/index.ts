@@ -1824,6 +1824,9 @@ const CONCURRENCY_RETENTION_MS = 35 * 86_400_000;
 const HEALTH_RETENTION_MS = 14 * 86_400_000;
 const HEALTH_CHECK_EVERY_MINUTES = 5;
 const HEALTH_CHECK_TIMEOUT_MS = 8_000;
+const HEALTH_LATEST_LOOKBACK_MS = 24 * 3_600_000;
+// The daily row is rebuilt from minute samples; every minute cost ~1M rows read a day.
+const TREND_REBUILD_EVERY_MINUTES = 15;
 let opsSchemaReady = false;
 
 async function ensureOpsSchema(db: D1Database): Promise<void> {
@@ -1876,6 +1879,11 @@ async function ensureOpsSchema(db: D1Database): Promise<void> {
     db.prepare(`
       CREATE INDEX IF NOT EXISTS idx_health_checks_name_time
         ON health_checks(check_name, checked_at)
+    `),
+    // Time-window reads (dashboard, alerts) search this instead of scanning every check.
+    db.prepare(`
+      CREATE INDEX IF NOT EXISTS idx_health_checks_time
+        ON health_checks(checked_at)
     `),
     db.prepare(`
       CREATE TABLE IF NOT EXISTS request_stats (
@@ -2163,7 +2171,9 @@ async function runOpsCron(env: Env, scheduledTime: number): Promise<void> {
     await ensureOpsSchema(db);
     const minute = new Date(scheduledTime).getUTCMinutes();
     const tasks: Array<Promise<unknown>> = [
-      recordConcurrencySample(db, scheduledTime).then(() => updateDailyTrend(db, scheduledTime)),
+      recordConcurrencySample(db, scheduledTime).then(() =>
+        updateDailyTrend(db, scheduledTime, minute % TREND_REBUILD_EVERY_MINUTES === 0),
+      ),
       flushRequestCounters(env),
     ];
 
@@ -2887,7 +2897,7 @@ async function handleAnalyticsDashboard(request: Request, env: Env): Promise<Res
             `
               SELECT overlay, MAX(overlays) AS peak_overlays, MAX(owners) AS peak_owners
               FROM overlay_concurrency_samples
-              WHERE overlay != 'all' AND bucket >= ?
+              WHERE overlay IN (${[...OVERLAY_PRESENCE_KINDS].map((kind) => `'${kind}'`).join(', ')}) AND bucket >= ?
               GROUP BY overlay
             `,
           )
@@ -2900,27 +2910,39 @@ async function handleAnalyticsDashboard(request: Request, env: Env): Promise<Res
           .prepare(
             `
               SELECT check_name, COUNT(*) AS total, SUM(ok) AS ok_count, AVG(latency_ms) AS avg_latency
-              FROM health_checks
+              FROM health_checks INDEXED BY idx_health_checks_time
               WHERE checked_at >= ?
               GROUP BY check_name
             `,
           )
           .bind(healthSince),
-        db.prepare(`
-          SELECT h.check_name, h.checked_at, h.ok, h.latency_ms, h.status_code, h.detail
-          FROM health_checks h
-          JOIN (
-            SELECT check_name, MAX(checked_at) AS latest FROM health_checks GROUP BY check_name
-          ) x ON x.check_name = h.check_name AND x.latest = h.checked_at
-        `),
-        db.prepare(`
-          SELECT check_name, checked_at, ok, latency_ms FROM (
-            SELECT check_name, checked_at, ok, latency_ms,
-              ROW_NUMBER() OVER (PARTITION BY check_name ORDER BY checked_at DESC) AS rn
-            FROM health_checks
-          ) WHERE rn <= 48
-          ORDER BY checked_at ASC
-        `),
+        // Latest and recent checks only look back a few hours (checks run every few minutes).
+        db
+          .prepare(
+            `
+              SELECT h.check_name, h.checked_at, h.ok, h.latency_ms, h.status_code, h.detail
+              FROM health_checks h
+              JOIN (
+                SELECT check_name, MAX(checked_at) AS latest FROM health_checks INDEXED BY idx_health_checks_time
+                WHERE checked_at >= ?
+                GROUP BY check_name
+              ) x ON x.check_name = h.check_name AND x.latest = h.checked_at
+            `,
+          )
+          .bind(now - HEALTH_LATEST_LOOKBACK_MS),
+        db
+          .prepare(
+            `
+              SELECT check_name, checked_at, ok, latency_ms FROM (
+                SELECT check_name, checked_at, ok, latency_ms,
+                  ROW_NUMBER() OVER (PARTITION BY check_name ORDER BY checked_at DESC) AS rn
+                FROM health_checks INDEXED BY idx_health_checks_time
+                WHERE checked_at >= ?
+              ) WHERE rn <= 48
+              ORDER BY checked_at ASC
+            `,
+          )
+          .bind(now - (48 + 2) * HEALTH_CHECK_EVERY_MINUTES * 60_000),
         db
           .prepare(
             `
@@ -3191,8 +3213,9 @@ function upsertTrendDay(db: D1Database, day: string, countOwners: boolean): D1Pr
 }
 
 /** Runs each minute after the sample: notes who is live today and refreshes today's row. */
-async function updateDailyTrend(db: D1Database, now: number): Promise<void> {
+async function updateDailyTrend(db: D1Database, now: number, rebuild = true): Promise<void> {
   const day = trendDayKey(now);
+  const previousDay = trendDayKey(now - 2 * TREND_REBUILD_EVERY_MINUTES * 60_000);
   await db.batch([
     db
       .prepare(
@@ -3202,7 +3225,9 @@ async function updateDailyTrend(db: D1Database, now: number): Promise<void> {
         `,
       )
       .bind(day, now - OVERLAY_PRESENCE_LIVE_MS),
-    upsertTrendDay(db, day, true),
+    ...(rebuild ? [upsertTrendDay(db, day, true)] : []),
+    // Just after midnight: close out yesterday with its last minutes.
+    ...(rebuild && previousDay !== day ? [upsertTrendDay(db, previousDay, true)] : []),
   ]);
 }
 

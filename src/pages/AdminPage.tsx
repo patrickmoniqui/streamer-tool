@@ -32,7 +32,12 @@ const RANGE_LABELS: Record<DashboardRange, string> = {
   '1y': 'Last year',
 };
 const RANGE_TO_DAYS: Record<DashboardRange, number> = { '1h': 1, '24h': 1, '7d': 7, '30d': 30, '90d': 90, '1y': 365 };
-const DASHBOARD_REFRESH_MS = 30_000;
+// Each refresh reads D1 rows (free plan: 5M a day), so long ranges refresh less often.
+const DASHBOARD_REFRESH_MS = 60_000;
+const LONG_RANGE_REFRESH_MS = 5 * 60_000;
+function getRefreshMs(range: DashboardRange): number {
+  return range === '1h' || range === '24h' ? DASHBOARD_REFRESH_MS : LONG_RANGE_REFRESH_MS;
+}
 
 function GroupHead({ title, detail }: { title: string; detail: string }) {
   return (
@@ -328,9 +333,9 @@ export function AdminPage() {
     void loadDashboard();
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === 'visible') void loadDashboard();
-    }, DASHBOARD_REFRESH_MS);
+    }, getRefreshMs(range));
     return () => window.clearInterval(intervalId);
-  }, [credential, loadDashboard]);
+  }, [credential, loadDashboard, range]);
 
   useEffect(() => {
     if (!credential) {
@@ -527,7 +532,7 @@ export function AdminPage() {
           <span className="ops-refresh">
             <span className={`ops-pulse${loading ? ' is-loading' : ''}`} aria-hidden="true" />
             {dashboard ? `Updated ${formatAge(dashboard.generatedAt, now)}` : loading ? 'Loading…' : 'Not loaded'}
-            <span className="ops-muted"> · auto-refresh 30s</span>
+            <span className="ops-muted"> · auto-refresh {getRefreshMs(range) / 60_000} min</span>
           </span>
           {activeToken ? (
             <button className="ops-link-button" type="button" onClick={clearToken}>
