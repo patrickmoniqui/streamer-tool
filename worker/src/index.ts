@@ -4333,18 +4333,23 @@ async function handleNhlPenalties(gameId: string, ctx: ExecutionContext): Promis
   try {
     const upstream = await fetch(`${NHL_API_BASE}/gamecenter/${gameId}/landing`, {
       headers: { Accept: 'application/json' },
+      cf: {
+        cacheEverything: true,
+        cacheTtlByStatus: { '200-299': PENALTIES_CACHE_SECONDS, '300-599': 0 },
+      },
     });
     countRequest('upstream:nhl', getUpstreamOutcome(upstream.status));
     if (!upstream.ok) {
-      return new Response(JSON.stringify({ error: 'NHL data temporarily unavailable' }), {
+      return new Response(JSON.stringify({ error: 'NHL data temporarily unavailable', upstreamStatus: upstream.status }), {
         status: upstream.status === 404 ? 404 : 503,
         headers,
       });
     }
     landing = await upstream.json();
-  } catch {
+  } catch (error) {
     countRequest('upstream:nhl', 'network');
-    return new Response(JSON.stringify({ error: 'NHL data temporarily unavailable' }), { status: 503, headers });
+    const detail = error instanceof Error ? error.message : 'network error';
+    return new Response(JSON.stringify({ error: 'NHL data temporarily unavailable', detail }), { status: 503, headers });
   }
 
   const penalties = (landing.summary?.penalties ?? []).flatMap((period) =>
