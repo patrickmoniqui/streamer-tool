@@ -2148,7 +2148,12 @@ async function pruneOpsData(db: D1Database, now: number): Promise<void> {
   await db.batch([
     db.prepare('DELETE FROM overlay_presence WHERE last_seen < ?').bind(now - OVERLAY_PRESENCE_PRUNE_MS),
     db
-      .prepare('DELETE FROM overlay_concurrency_samples WHERE bucket < ?')
+      // The key is (overlay, bucket): name the overlays so the delete searches instead of scanning.
+      .prepare(
+        `DELETE FROM overlay_concurrency_samples WHERE overlay IN (${['all', ...OVERLAY_PRESENCE_KINDS]
+          .map((kind) => `'${kind}'`)
+          .join(', ')}) AND bucket < ?`,
+      )
       .bind(now - CONCURRENCY_RETENTION_MS),
     db.prepare('DELETE FROM health_checks WHERE checked_at < ?').bind(now - HEALTH_RETENTION_MS),
     db.prepare('DELETE FROM request_stats WHERE bucket < ?').bind(now - CONCURRENCY_RETENTION_MS),
@@ -2625,16 +2630,17 @@ async function handleAlertTest(request: Request, env: Env): Promise<Response> {
 /** Errors users hit: Worker responses, upstream API refusals and what overlays report. */
 async function fetchErrorSummary(db: D1Database, now: number, since: number, bucketMs: number) {
   const recentSince = now - ERROR_RECENT_WINDOW_MS;
-  const [series, issueSeries, byRoute, recent, recentIssues, issueKinds, overlaysWithIssues] =
+  // One pass over request_stats feeds both the chart and the per-route totals (it was two, ~10k rows each).
+  const [byBucketRoute, issueSeries, recent, recentIssues, issueKinds, overlaysWithIssues] =
     await db.batch<Record<string, unknown>>([
       db
         .prepare(
           `
-            SELECT (CAST(bucket AS INTEGER) / CAST(?1 AS INTEGER)) * CAST(?1 AS INTEGER) AS t, outcome, SUM(count) AS n
+            SELECT (CAST(bucket AS INTEGER) / CAST(?1 AS INTEGER)) * CAST(?1 AS INTEGER) AS t, route, outcome,
+              SUM(count) AS n
             FROM request_stats
-            WHERE bucket >= ?2 AND route NOT LIKE 'upstream:%'
-            GROUP BY t, outcome
-            ORDER BY t
+            WHERE bucket >= ?2
+            GROUP BY t, route, outcome
           `,
         )
         .bind(bucketMs, since),
@@ -2648,9 +2654,6 @@ async function fetchErrorSummary(db: D1Database, now: number, since: number, buc
           `,
         )
         .bind(bucketMs, since),
-      db
-        .prepare('SELECT route, outcome, SUM(count) AS n FROM request_stats WHERE bucket >= ? GROUP BY route, outcome')
-        .bind(since),
       db
         .prepare(
           `
@@ -2696,17 +2699,20 @@ async function fetchErrorSummary(db: D1Database, now: number, since: number, buc
     return point;
   };
 
-  for (const row of series.results ?? []) addOutcome(pointAt(getCount(row.t)), String(row.outcome), getCount(row.n));
   for (const row of issueSeries.results ?? []) pointAt(getCount(row.t)).overlayIssues += getCount(row.n);
 
   const totals = emptyOutcomes();
   const routes = new Map<string, OutcomeCounts>();
   const upstream = new Map<string, OutcomeCounts>();
 
-  for (const row of byRoute.results ?? []) {
+  for (const row of byBucketRoute.results ?? []) {
     const route = String(row.route);
     const outcome = String(row.outcome);
     const count = getCount(row.n);
+
+    if (!route.startsWith('upstream:')) {
+      addOutcome(pointAt(getCount(row.t)), outcome, count);
+    }
 
     if (route.startsWith('upstream:')) {
       const source = route.slice('upstream:'.length);
@@ -2825,6 +2831,12 @@ async function fetchDailyConcurrency(db: D1Database, since: number) {
   };
 }
 
+// Per-isolate cache of dashboard responses: however many admin tabs are open,
+// each range reads D1 at most once per window. "Run checks now" (POST) skips it.
+const DASHBOARD_CACHE_MS = 60_000;
+const DASHBOARD_LONG_CACHE_MS = 5 * 60_000;
+const dashboardCache = new Map<string, { body: unknown; expiresAt: number }>();
+
 async function handleAnalyticsDashboard(request: Request, env: Env): Promise<Response> {
   const headers = buildAnalyticsCorsHeaders();
   headers.set('Cache-Control', 'no-store');
@@ -2848,6 +2860,11 @@ async function handleAnalyticsDashboard(request: Request, env: Env): Promise<Res
   const range = DASHBOARD_RANGES[url.searchParams.get('range') ?? ''] ? url.searchParams.get('range')! : '24h';
   const { rangeMs, bucketMs, daily } = DASHBOARD_RANGES[range];
   const now = Date.now();
+  const cached = dashboardCache.get(range);
+
+  if (request.method === 'GET' && cached && cached.expiresAt > now) {
+    return jsonResponse(cached.body, headers);
+  }
   const since = now - rangeMs;
   const healthSince = now - Math.min(rangeMs, HEALTH_RETENTION_MS);
 
@@ -2859,39 +2876,22 @@ async function handleAnalyticsDashboard(request: Request, env: Env): Promise<Res
       await Promise.all([recordConcurrencySample(db, now), runHealthChecks(env, db, now), flushRequestCounters(env)]);
     }
 
-    const [series, peakRow, averages, byOverlay, lastSample, lastHeartbeat, healthTotals, latest, recent, incidents] =
+    const [series, byOverlay, lastSample, lastHeartbeat, healthTotals, latest, recent, incidents] =
       await db.batch<Record<string, unknown>>([
         db
           .prepare(
             `
               SELECT (CAST(bucket AS INTEGER) / CAST(?1 AS INTEGER)) * CAST(?1 AS INTEGER) AS t,
-                MAX(overlays) AS overlays, MAX(owners) AS owners
+                MAX(overlays) AS overlays, MAX(owners) AS owners,
+                SUM(overlays) AS sum_overlays, COUNT(*) AS samples
               FROM overlay_concurrency_samples
               WHERE overlay = 'all' AND bucket >= ?2
               GROUP BY t
               ORDER BY t
             `,
           )
-          .bind(bucketMs, since),
-        db
-          .prepare(
-            `
-              SELECT bucket, overlays, owners FROM overlay_concurrency_samples
-              WHERE overlay = 'all' AND bucket >= ?
-              ORDER BY overlays DESC, bucket DESC
-              LIMIT 1
-            `,
-          )
-          .bind(since),
-        db
-          .prepare(
-            `
-              SELECT AVG(overlays) AS avg_overlays, MAX(owners) AS peak_owners, COUNT(*) AS samples
-              FROM overlay_concurrency_samples
-              WHERE overlay = 'all' AND bucket >= ?
-            `,
-          )
-          .bind(since),
+          // Daily ranges use the per-day rows instead: read no minute samples for them.
+          .bind(bucketMs, daily ? now : since),
         db
           .prepare(
             `
@@ -2977,12 +2977,21 @@ async function handleAnalyticsDashboard(request: Request, env: Env): Promise<Res
       recentByCheck.set(name, list);
     }
 
-    const peak = peakRow.results?.[0];
-    const avg = averages.results?.[0];
+    // Peak and average come from the chart's own rows (one read instead of three).
+    const seriesRows = series.results ?? [];
+    let peakSeriesRow: Record<string, unknown> | null = null;
+    let sampleCount = 0;
+    let overlaySum = 0;
+    let peakOwners = 0;
+    for (const row of seriesRows) {
+      if (!peakSeriesRow || getCount(row.overlays) > getCount(peakSeriesRow.overlays)) peakSeriesRow = row;
+      sampleCount += getCount(row.samples);
+      overlaySum += getCount(row.sum_overlays);
+      peakOwners = Math.max(peakOwners, getCount(row.owners));
+    }
     const dailyConcurrency = daily ? await fetchDailyConcurrency(db, since) : null;
 
-    return jsonResponse(
-      {
+    const body = {
         generatedAt: now,
         range,
         rangeMs,
@@ -3003,17 +3012,21 @@ async function handleAnalyticsDashboard(request: Request, env: Env): Promise<Res
         },
         concurrency: {
           ...(dailyConcurrency ?? {
-            series: (series.results ?? []).map((row) => ({
+            series: seriesRows.map((row) => ({
               t: getCount(row.t),
               overlays: getCount(row.overlays),
               owners: getCount(row.owners),
             })),
-            peak: peak
-              ? { overlays: getCount(peak.overlays), owners: getCount(peak.owners), at: getCount(peak.bucket) }
+            peak: peakSeriesRow
+              ? {
+                  overlays: getCount(peakSeriesRow.overlays),
+                  owners: getCount(peakSeriesRow.owners),
+                  at: getCount(peakSeriesRow.t),
+                }
               : null,
-            peakOwners: getCount(avg?.peak_owners),
-            averageOverlays: Math.round(getCount(avg?.avg_overlays) * 10) / 10,
-            samples: getCount(avg?.samples),
+            peakOwners,
+            averageOverlays: sampleCount ? Math.round((overlaySum / sampleCount) * 10) / 10 : 0,
+            samples: sampleCount,
           }),
           byOverlay: (byOverlay.results ?? []).map((row) => ({
             overlay: String(row.overlay),
@@ -3049,9 +3062,12 @@ async function handleAnalyticsDashboard(request: Request, env: Env): Promise<Res
             detail: typeof row.detail === 'string' ? row.detail : null,
           })),
         },
-      },
-      headers,
-    );
+      };
+    dashboardCache.set(range, {
+      body,
+      expiresAt: now + (rangeMs <= 86_400_000 ? DASHBOARD_CACHE_MS : DASHBOARD_LONG_CACHE_MS) - 2_000,
+    });
+    return jsonResponse(body, headers);
   } catch {
     return jsonResponse({ error: 'Dashboard query failed.' }, headers, 500);
   }
