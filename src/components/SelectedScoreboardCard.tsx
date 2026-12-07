@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { MultiScoreboardCard } from './MultiScoreboardCard';
 import { ScoreboardCard } from './ScoreboardCard';
+import type { ReplayClipOptions } from './ReplayClip';
 import type { DataSnapshot, OverlayConfig, NhlGame } from '../lib/types';
 
 const COMPACT_GAME_ROTATION_MS = 60_000;
@@ -25,6 +26,7 @@ interface SelectedScoreboardCardProps {
     key: number;
     alignment: 'away' | 'home';
   } | null;
+  replayClips?: ReplayClipOptions | null;
   className?: string;
   emptyLabel?: string;
 }
@@ -43,6 +45,7 @@ export function SelectedScoreboardCard({
   showCredit,
   debugGoalFlash = null,
   debugPenalty = null,
+  replayClips = null,
   className,
   emptyLabel,
 }: SelectedScoreboardCardProps) {
@@ -100,6 +103,7 @@ export function SelectedScoreboardCard({
       showCredit={showCredit}
       debugGoalFlash={debugGoalFlash}
       debugPenalty={debugPenalty}
+      replayClips={replayClips}
       className={className}
       emptyLabel={emptyLabel}
     />

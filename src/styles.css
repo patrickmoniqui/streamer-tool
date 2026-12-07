@@ -3634,3 +3634,48 @@ body.globe-transparent-shell {
     opacity: 0.55;
   }
 }
+
+/* ---- Experimental goal replay clip (?clips=1): fills the compact scorebug ---- */
+.scorebug-compact {
+  position: relative;
+}
+.replay-clip {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  overflow: hidden;
+  background: #000;
+  animation: replay-clip-in 260ms ease-out;
+}
+.replay-clip-player {
+  position: absolute;
+  border: 0;
+  pointer-events: none;
+}
+.replay-clip-tag {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px 0 10px;
+  font: 800 12px/1 var(--font-display, system-ui), system-ui;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #fff;
+  background: linear-gradient(90deg, rgba(0, 0, 0, 0.8), rgba(0, 0, 0, 0));
+}
+.replay-clip-badge {
+  background: #c8102e;
+  padding: 3px 6px;
+}
+@keyframes replay-clip-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}

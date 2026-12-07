@@ -109,6 +109,9 @@ export interface GoalEvent {
   awayScore: number;
   homeScore: number;
   assists?: GoalAssist[];
+  /** NHL video ID of the goal's highlight clip, once posted (minutes after the goal). */
+  highlightClip?: number;
+  discreteClip?: number;
 }
 
 export interface NhlGame {

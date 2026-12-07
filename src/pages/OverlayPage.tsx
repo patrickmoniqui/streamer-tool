@@ -36,6 +36,14 @@ export function OverlayPage() {
     const value = new URLSearchParams(window.location.search).get('debugPenalty')?.toLowerCase();
     return value === 'away' || value === 'home' ? value : null;
   }, []);
+  // Experimental, off unless the URL has `?clips=1`: goal highlight clips in the compact scorebug.
+  // `?debugClip=<NHL video id>` plays one clip to try it.
+  const replayClips = useMemo(() => {
+    const params = new URLSearchParams(window.location.search);
+    const debugVideoId = params.get('debugClip')?.match(/^\d{6,20}$/)?.[0] ?? null;
+    const enabled = params.get('clips') === '1';
+    return enabled || debugVideoId ? { enabled, debugVideoId } : null;
+  }, []);
   const hasGame = Boolean(data.selectedGame ?? data.selectedGames[0]);
   const debugPenalty = useMemo(
     () => (debugPenaltyAlignment && hasGame ? { key: Date.now(), alignment: debugPenaltyAlignment } : null),
@@ -109,6 +117,7 @@ export function OverlayPage() {
           showCredit
           debugGoalFlash={debugGoalFlash}
           debugPenalty={debugPenalty}
+          replayClips={replayClips}
           className="overlay-card"
         />
       )}

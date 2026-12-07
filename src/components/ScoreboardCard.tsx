@@ -1,3 +1,4 @@
+import { ReplayClipTakeover, useReplayClip, type ReplayClipOptions } from './ReplayClip';
 import { useEffect, useMemo, useState } from 'react';
 import {
   getCompactSeriesState,
@@ -57,6 +58,8 @@ interface ScoreboardCardProps {
     alignment: 'away' | 'home';
   } | null;
   /** `?debugPenalty=away|home`: shows a sample penalty card once. */
+  /** Experimental (`?clips=1`): play goal highlight clips in the compact scorebug. */
+  replayClips?: ReplayClipOptions | null;
   debugPenalty?: {
     key: number;
     alignment: 'away' | 'home';
@@ -358,11 +361,13 @@ export function ScoreboardCard({
   showCredit,
   debugGoalFlash = null,
   debugPenalty = null,
+  replayClips = null,
   className,
   emptyLabel = 'No game scheduled',
 }: ScoreboardCardProps) {
   const showCreditReveal = useCreditReveal(showCredit);
   const goalFlash = useGoalFlash(game);
+  const replayClip = useReplayClip(layout === 'compact' ? game : null, replayClips);
   const statusDetail = useDisplayedStatusDetail(game, showClock, previousGame);
   const [manualGoalFlash, setManualGoalFlash] = useState<GoalFlashState | null>(null);
 
@@ -509,6 +514,7 @@ export function ScoreboardCard({
               situation={situationInfo?.alignment === 'home' ? situationInfo : null}
               clockRunning={clockRunning}
             />
+            {replayClip ? <ReplayClipTakeover clip={replayClip} /> : null}
           </div>
         </>
       ) : (
