@@ -1111,3 +1111,39 @@ code.ops-user-sub {
 .ops-group-head .ops-muted {
   margin: 2px 0 0;
 }
+
+/* ---- Users: expandable rows ---- */
+.ops-users-row {
+  cursor: pointer;
+}
+.ops-users-row:hover td,
+.ops-users-row.is-open td {
+  background: rgba(196, 219, 245, 0.05);
+}
+.ops-user-sub.is-issue {
+  color: var(--ops-warning);
+}
+.ops-users-detail td {
+  text-align: left;
+  background: rgba(196, 219, 245, 0.05);
+}
+.ops-users-detail dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px 20px;
+  margin: 4px 0;
+}
+.ops-users-detail dt {
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ops-unknown);
+}
+.ops-users-detail dt,
+.ops-users-detail dd {
+  text-align: left;
+}
+.ops-users-detail dd {
+  margin: 2px 0 0;
+  white-space: normal;
+}

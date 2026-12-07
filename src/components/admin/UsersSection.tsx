@@ -1,60 +1,146 @@
-import { useCallback, useMemo, useState } from 'react';
-import { fetchAdminUsers, type AdminUser, type AdminUsers, type UserPlace } from '../../lib/adminAnalytics';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  fetchAdminUsers,
+  type AdminUser,
+  type AdminUsers,
+  type UserPlace,
+  type UserSettings,
+} from '../../lib/adminAnalytics';
 
-const OVERLAY_LABELS: Record<string, string> = {
+const LIVE_OVERLAY_LABELS: Record<string, string> = {
   'game-score': 'Game score',
   globe: 'Globe',
   scoreboard: 'Scoreboard',
 };
+const STYLE_LABELS: Record<string, string> = {
+  broadcast: 'Broadcast',
+  classic: 'Classic',
+  minimal: 'Minimal',
+  arena: 'Arena',
+};
+const ANIMATION_LABELS: Record<string, string> = {
+  'logo-storm': 'Logo storm',
+  jumbotron: 'Jumbotron',
+  'logo-rain': 'Logo rain',
+};
 
-function isKnown(value: string | null): value is string {
-  return Boolean(value) && !/^Unknown/.test(value!);
+type FormatAge = (timestamp: number | null, now: number) => string;
+
+function isKnown(value: string | null | undefined): value is string {
+  return Boolean(value) && !/^Unknown/i.test(value!);
 }
 
-function describePlace(place: UserPlace | null): { where: string; device: string } | null {
+/** Which overlay a recorded page path belongs to. */
+function getOverlayKind(path: string | null | undefined): string | null {
+  if (!path) return null;
+  if (path.includes('live-goal')) return 'Live goal';
+  if (path.includes('globe')) return 'Globe';
+  if (path.includes('game-score')) return 'Game score';
+  if (path.includes('overlay')) return 'Scoreboard';
+  return path;
+}
+
+function describeWhere(place: UserPlace | null): string | null {
   if (!place) return null;
-  const where = [place.city, place.region, place.country].filter(isKnown).join(', ') || 'Unknown location';
-  const device = [place.platform, place.browser, place.network].filter(isKnown).join(' · ');
-  return { where, device };
+  return [place.city, place.region, place.country].filter(isKnown).join(', ') || null;
 }
 
-function matches(user: AdminUser, query: string): boolean {
-  const haystack = [
+function describeDevice(place: UserPlace | null): string | null {
+  if (!place) return null;
+  return [place.browser, place.platform].filter(isKnown).join(' · ') || null;
+}
+
+function describeTeams(settings: UserSettings): string {
+  if (!settings.teams || settings.teams === 'AUTO') return 'Auto';
+  return settings.teams.split(',').join(', ');
+}
+
+function onOff(value: boolean | null | undefined): string | null {
+  return value === null || value === undefined ? null : value ? 'On' : 'Off';
+}
+
+function label(map: Record<string, string>, value: string | null | undefined): string | null {
+  return value ? map[value] ?? value : null;
+}
+
+/** The place to show first: where the overlay runs, else where it was set up. */
+function primaryPlace(user: AdminUser): UserPlace | null {
+  return user.overlay ?? user.setup;
+}
+
+function searchText(user: AdminUser): string {
+  const settings = user.settings;
+  return [
     user.channel,
     user.installId,
     user.id,
-    user.overlay?.city,
-    user.overlay?.region,
-    user.overlay?.country,
-    user.overlay?.browser,
-    user.overlay?.platform,
-    user.overlay?.network,
-    user.setup?.city,
-    user.setup?.region,
-    user.setup?.country,
-    user.setup?.browser,
-    user.setup?.platform,
-    user.setup?.network,
+    ...[user.overlay, user.setup].flatMap((place) =>
+      place ? [place.city, place.region, place.country, place.browser, place.platform, place.network] : [],
+    ),
+    getOverlayKind(settings?.path),
+    settings?.sport,
+    settings?.teams,
+    settings?.style,
+    settings?.layout,
+    settings?.goalAnimation,
+    ...user.live.map((entry) => entry.lastIssue),
   ]
     .filter(Boolean)
     .join(' ')
     .toLowerCase();
-  return haystack.includes(query);
 }
 
-function PlaceCell({ place, formatAge, now }: { place: UserPlace | null; formatAge: (t: number, now: number) => string; now: number }) {
-  const described = describePlace(place);
-  if (!described || !place) return <td className="ops-muted">—</td>;
+function tally(users: AdminUser[], pick: (user: AdminUser) => string | null): Array<[string, number]> {
+  const counts = new Map<string, number>();
+  for (const user of users) {
+    const value = pick(user);
+    if (value) counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+}
+
+function Breakdown({ title, entries }: { title: string; entries: Array<[string, number]> }) {
+  if (!entries.length) return null;
+  const shown = entries.slice(0, 6);
+  const rest = entries.slice(6).reduce((sum, [, count]) => sum + count, 0);
   return (
-    <td>
-      <span>{described.where}</span>
-      {described.device ? <span className="ops-user-sub">{described.device}</span> : null}
-      <span className="ops-user-sub">{formatAge(place.at, now)}</span>
-    </td>
+    <p className="ops-setups-breakdown">
+      <span className="ops-setups-breakdown-label">{title}</span>
+      {[...shown.map(([value, count]) => `${value} ${count}`), ...(rest ? [`Other ${rest}`] : [])].join(' · ')}
+    </p>
   );
 }
 
-/** Per-install table for debugging one streamer's setup. Loads only when opened. */
+function Detail({ label: title, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <dt>{title}</dt>
+      <dd>{children ?? '—'}</dd>
+    </div>
+  );
+}
+
+function PlaceDetail({ title, place, formatAge, now }: { title: string; place: UserPlace | null; formatAge: FormatAge; now: number }) {
+  return (
+    <Detail label={title}>
+      {place ? (
+        <>
+          {describeWhere(place) ?? 'Unknown location'}
+          <span className="ops-user-sub">
+            {[describeDevice(place), isKnown(place.network) ? place.network : null].filter(Boolean).join(' · ') ||
+              'Unknown browser'}
+          </span>
+          <span className="ops-user-sub">
+            {formatAge(place.at, now)}
+            {place.path ? ` · ${place.path}` : ''}
+          </span>
+        </>
+      ) : null}
+    </Detail>
+  );
+}
+
+/** Every install with where it runs, in what browser and with which setup: for debugging one streamer's case. */
 export function UsersSection({
   credential,
   days,
@@ -64,13 +150,14 @@ export function UsersSection({
   credential: string;
   days: number;
   now: number;
-  formatAge: (timestamp: number | null, now: number) => string;
+  formatAge: FormatAge;
 }) {
   const [data, setData] = useState<AdminUsers | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
   const [liveOnly, setLiveOnly] = useState(false);
+  const [expanded, setExpanded] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -84,36 +171,36 @@ export function UsersSection({
     }
   }, [credential, days]);
 
+  // Follows the page's range filter.
+  useEffect(() => {
+    void load();
+  }, [load]);
+
   const rows = useMemo(() => {
     const normalized = query.trim().toLowerCase();
     return (data?.users ?? []).filter(
-      (user) => (!liveOnly || user.live.length > 0) && (!normalized || matches(user, normalized)),
+      (user) => (!liveOnly || user.live.length > 0) && (!normalized || searchText(user).includes(normalized)),
     );
   }, [data, query, liveOnly]);
 
   const liveCount = data?.users.filter((user) => user.live.length > 0).length ?? 0;
-  const loadedFor = data && data.days !== days ? ` (loaded for ${data.days} days; reload for the new range)` : '';
 
   return (
-    <details
-      className="ops-card ops-details ops-users-section"
-      onToggle={(event) => {
-        if ((event.currentTarget as HTMLDetailsElement).open && !data && !loading) void load();
-      }}
-    >
-      <summary>Users (debugging)</summary>
+    <div className="ops-card ops-users-section">
+      <h3 className="ops-card-title">
+        Users <span className="ops-muted">· {data ? `${data.users.length} installs` : 'loading'}</span>
+      </h3>
       <p className="ops-muted">
-        One row per install seen in the last {days} {days === 1 ? 'day' : 'days'}, plus every overlay open right now.
-        &ldquo;Overlay&rdquo; is where the overlay itself runs (usually OBS); &ldquo;Settings&rdquo; is the browser the
-        streamer set it up in. Locations are Cloudflare&apos;s guess from the IP: country is reliable, city often isn&apos;t.
-        {loadedFor}
+        One row per install seen in the last {days} {days === 1 ? 'day' : 'days'}, plus every overlay open now. Location
+        and browser are where the overlay runs (usually OBS), else where it was set up. Click a row for both. Locations
+        are Cloudflare&apos;s guess from the IP: country is reliable, city often isn&apos;t.
       </p>
 
       <div className="ops-users-toolbar">
         <input
           type="search"
           className="admin-input"
-          placeholder="Filter by channel, city, country, browser or install ID"
+          placeholder="Filter by channel, country, city, browser, sport, team, style or error"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           aria-label="Filter users"
@@ -129,6 +216,17 @@ export function UsersSection({
 
       {error ? <p className="ops-muted" role="alert">{error}</p> : null}
 
+      {rows.length ? (
+        <div className="ops-setups-summary">
+          <Breakdown title="Country" entries={tally(rows, (user) => primaryPlace(user)?.country ?? null)} />
+          <Breakdown title="Browser" entries={tally(rows, (user) => primaryPlace(user)?.browser ?? null)} />
+          <Breakdown title="OS" entries={tally(rows, (user) => primaryPlace(user)?.platform ?? null)} />
+          <Breakdown title="Overlay" entries={tally(rows, (user) => getOverlayKind(user.settings?.path))} />
+          <Breakdown title="Style" entries={tally(rows, (user) => label(STYLE_LABELS, user.settings?.style))} />
+          <Breakdown title="Sound" entries={tally(rows, (user) => onOff(user.settings?.sound))} />
+        </div>
+      ) : null}
+
       {data ? (
         rows.length ? (
           <div className="admin-table-wrap ops-table-scroll">
@@ -137,58 +235,145 @@ export function UsersSection({
                 <tr>
                   <th>User</th>
                   <th>Status</th>
-                  <th>Overlay seen from</th>
-                  <th>Settings seen from</th>
+                  <th>Location</th>
+                  <th>Browser</th>
+                  <th>Overlay</th>
+                  <th>Look</th>
+                  <th>Clock · Sound</th>
                   <th className="ops-num">Loads</th>
-                  <th className="ops-num">Settings</th>
-                  <th className="ops-num">Copies</th>
-                  <th>First seen</th>
                 </tr>
               </thead>
               <tbody>
                 {rows.map((user) => {
+                  const place = primaryPlace(user);
+                  const settings = user.settings ?? null;
                   const issues = user.live.reduce((sum, entry) => sum + entry.issues, 0);
                   const lastIssue = user.live.find((entry) => entry.lastIssue)?.lastIssue;
+                  const isOpen = expanded === user.id;
                   return (
-                    <tr key={user.id}>
-                      <td>
-                        {user.channel ? (
-                          <a href={`https://www.twitch.tv/${user.channel}`} target="_blank" rel="noreferrer">
-                            {user.channel}
-                          </a>
-                        ) : (
-                          <span>No channel</span>
-                        )}
-                        {user.installId || !user.channel ? (
+                    <Fragment key={user.id}>
+                      <tr
+                        className={`ops-users-row${isOpen ? ' is-open' : ''}`}
+                        onClick={() => setExpanded(isOpen ? null : user.id)}
+                        aria-expanded={isOpen}
+                      >
+                        <td>
+                          {user.channel ? (
+                            <a
+                              href={`https://www.twitch.tv/${user.channel}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              onClick={(event) => event.stopPropagation()}
+                            >
+                              {user.channel}
+                            </a>
+                          ) : (
+                            <span>No channel</span>
+                          )}
                           <code className="ops-user-sub" title={user.installId ?? user.id}>
                             {(user.installId ?? user.id).slice(0, 12)}
                           </code>
-                        ) : null}
-                      </td>
-                      <td>
-                        {user.live.length ? (
-                          <>
-                            <span className="ops-user-live">
-                              Live: {user.live.map((entry) => OVERLAY_LABELS[entry.overlay] ?? entry.overlay).join(', ')}
-                            </span>
-                            {issues ? (
-                              <span className="ops-user-sub">
-                                {issues} {issues === 1 ? 'issue' : 'issues'}
-                                {lastIssue ? `, last: ${lastIssue}` : ''}
+                        </td>
+                        <td>
+                          {user.live.length ? (
+                            <>
+                              <span className="ops-user-live">
+                                Live: {user.live.map((entry) => LIVE_OVERLAY_LABELS[entry.overlay] ?? entry.overlay).join(', ')}
                               </span>
-                            ) : null}
-                          </>
-                        ) : (
-                          <span>Last seen {formatAge(user.lastSeen, now)}</span>
-                        )}
-                      </td>
-                      <PlaceCell place={user.overlay} formatAge={formatAge} now={now} />
-                      <PlaceCell place={user.setup} formatAge={formatAge} now={now} />
-                      <td className="ops-num">{user.overlayLoads.toLocaleString()}</td>
-                      <td className="ops-num">{user.settingsViews.toLocaleString()}</td>
-                      <td className="ops-num">{user.linkCopies.toLocaleString()}</td>
-                      <td>{user.firstSeen ? formatAge(user.firstSeen, now) : '—'}</td>
-                    </tr>
+                              {issues ? (
+                                <span className="ops-user-sub is-issue">
+                                  {issues} {issues === 1 ? 'issue' : 'issues'}
+                                  {lastIssue ? `: ${lastIssue}` : ''}
+                                </span>
+                              ) : null}
+                            </>
+                          ) : (
+                            <span>Seen {formatAge(user.lastSeen, now)}</span>
+                          )}
+                        </td>
+                        <td>
+                          {place?.country && isKnown(place.country) ? place.country : '—'}
+                          {isKnown(place?.city) ? <span className="ops-user-sub">{place!.city}</span> : null}
+                        </td>
+                        <td>
+                          {isKnown(place?.browser) ? place!.browser : '—'}
+                          {isKnown(place?.platform) ? <span className="ops-user-sub">{place!.platform}</span> : null}
+                        </td>
+                        <td>
+                          {getOverlayKind(settings?.path) ?? '—'}
+                          {settings ? (
+                            <span className="ops-user-sub">
+                              {[settings.sport?.toUpperCase(), describeTeams(settings)].filter(Boolean).join(' · ')}
+                            </span>
+                          ) : null}
+                        </td>
+                        <td>
+                          {label(STYLE_LABELS, settings?.style) ?? '—'}
+                          {settings ? (
+                            <span className="ops-user-sub">
+                              {[settings.layout, label(ANIMATION_LABELS, settings.goalAnimation)].filter(Boolean).join(' · ')}
+                            </span>
+                          ) : null}
+                        </td>
+                        <td>
+                          {settings ? `${onOff(settings.showClock) ?? '—'} · ${onOff(settings.sound) ?? '—'}` : '—'}
+                        </td>
+                        <td className="ops-num">{user.overlayLoads.toLocaleString()}</td>
+                      </tr>
+                      {isOpen ? (
+                        <tr className="ops-users-detail">
+                          <td colSpan={8}>
+                            <dl>
+                              <Detail label="Install ID">
+                                <code>{user.installId ?? user.id}</code>
+                              </Detail>
+                              <PlaceDetail title="Overlay runs in" place={user.overlay} formatAge={formatAge} now={now} />
+                              <PlaceDetail title="Set up in" place={user.setup} formatAge={formatAge} now={now} />
+                              <Detail label="Setup">
+                                {settings ? (
+                                  <>
+                                    {[getOverlayKind(settings.path), settings.sport?.toUpperCase(), settings.mode]
+                                      .filter(Boolean)
+                                      .join(' · ')}
+                                    <span className="ops-user-sub">Teams: {describeTeams(settings)}</span>
+                                    <span className="ops-user-sub">
+                                      {[
+                                        label(STYLE_LABELS, settings.style),
+                                        settings.layout,
+                                        label(ANIMATION_LABELS, settings.goalAnimation),
+                                        `clock ${onOff(settings.showClock) ?? '?'}`,
+                                        `sound ${onOff(settings.sound) ?? '?'}`,
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' · ')}
+                                    </span>
+                                    <span className="ops-user-sub">Recorded {formatAge(settings.at, now)}</span>
+                                  </>
+                                ) : null}
+                              </Detail>
+                              <Detail label="Activity">
+                                {`${user.overlayLoads} loads · ${user.settingsViews} settings views · ${user.linkCopies} link copies`}
+                                <span className="ops-user-sub">
+                                  First seen {user.firstSeen ? formatAge(user.firstSeen, now) : '—'} · last seen{' '}
+                                  {formatAge(user.lastSeen, now)}
+                                </span>
+                              </Detail>
+                              {user.live.length ? (
+                                <Detail label="Live overlays">
+                                  {user.live.map((entry) => (
+                                    <span key={entry.overlay} className="ops-user-sub">
+                                      {LIVE_OVERLAY_LABELS[entry.overlay] ?? entry.overlay} · up{' '}
+                                      {formatAge(entry.since, now).replace(' ago', '')} · {entry.issues} issues
+                                      {entry.lastIssue ? ` · last: ${entry.lastIssue}` : ''}
+                                    </span>
+                                  ))}
+                                </Detail>
+                              ) : null}
+                            </dl>
+                          </td>
+                        </tr>
+                      ) : null}
+                    </Fragment>
                   );
                 })}
               </tbody>
@@ -202,6 +387,6 @@ export function UsersSection({
       {data && data.users.length >= data.limit ? (
         <p className="ops-footnote">Showing the {data.limit} most recent installs.</p>
       ) : null}
-    </details>
+    </div>
   );
 }

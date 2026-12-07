@@ -16,7 +16,6 @@ import { TwitchConnection } from '../components/TwitchConnection';
 import { ConcurrencyChart, formatBucket } from '../components/admin/ConcurrencyChart';
 import { ErrorsSection } from '../components/admin/ErrorsSection';
 import { UsersSection } from '../components/admin/UsersSection';
-import { SetupsSection } from '../components/admin/SetupsSection';
 import {
   getBrowserTwitchIdentity,
   getTwitchConnectToken,
@@ -656,7 +655,7 @@ export function AdminPage() {
           )}
         </div>
 
-        <SetupsSection credential={credential} days={RANGE_TO_DAYS[range]} now={now} formatAge={formatAge} />
+        <UsersSection credential={credential} days={RANGE_TO_DAYS[range]} now={now} formatAge={formatAge} />
 
         <div className="ops-grid-2">
           <div className="ops-card">
@@ -921,11 +920,9 @@ export function AdminPage() {
 
       {/* ================= Debug ================= */}
       <div className="ops-group" id="debug">
-      <GroupHead title="Debug" detail="Per-install detail for tracking down one streamer's problem." />
+      <GroupHead title="Debug" detail="Where installs come from and which settings they run, across everyone." />
 
       <section className="ops-section">
-        <UsersSection credential={credential} days={RANGE_TO_DAYS[range]} now={now} formatAge={formatAge} />
-
         {summary ? (
           <>
             <details className="ops-card ops-details">
