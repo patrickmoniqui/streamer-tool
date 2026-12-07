@@ -26,6 +26,42 @@ const ANIMATION_LABELS: Record<string, string> = {
 
 type FormatAge = (timestamp: number | null, now: number) => string;
 
+const regionNames = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames(['en'], { type: 'region' }) : null;
+
+/** Cloudflare stores ISO codes ("CA"); show "Canada". */
+function countryName(code: string): string {
+  if (!/^[A-Z]{2}$/i.test(code)) return code;
+  try {
+    return regionNames?.of(code.toUpperCase()) ?? code;
+  } catch {
+    return code;
+  }
+}
+
+/** Flag image plus country name. Images, because Windows has no flag emoji. */
+function Country({ code }: { code: string | null | undefined }) {
+  if (!isKnown(code)) return <>—</>;
+  const iso = /^[A-Z]{2}$/i.test(code) && !/^(XX|T1)$/i.test(code) ? code.toLowerCase() : null;
+  return (
+    <span className="ops-country">
+      {iso ? (
+        <img
+          className="ops-flag"
+          src={`https://flagcdn.com/w40/${iso}.png`}
+          alt=""
+          width={20}
+          height={15}
+          loading="lazy"
+          onError={(event) => {
+            event.currentTarget.style.display = 'none';
+          }}
+        />
+      ) : null}
+      {countryName(code)}
+    </span>
+  );
+}
+
 function isKnown(value: string | null | undefined): value is string {
   return Boolean(value) && !/^Unknown/i.test(value!);
 }
@@ -42,7 +78,7 @@ function getOverlayKind(path: string | null | undefined): string | null {
 
 function describeWhere(place: UserPlace | null): string | null {
   if (!place) return null;
-  return [place.city, place.region, place.country].filter(isKnown).join(', ') || null;
+  return [place.city, place.region].filter(isKnown).join(', ') || null;
 }
 
 function describeDevice(place: UserPlace | null): string | null {
@@ -75,7 +111,7 @@ function searchText(user: AdminUser): string {
     user.installId,
     user.id,
     ...[user.overlay, user.setup].flatMap((place) =>
-      place ? [place.city, place.region, place.country, place.browser, place.platform, place.network] : [],
+      place ? [place.city, place.region, place.country, place.country ? countryName(place.country) : null, place.browser, place.platform, place.network] : [],
     ),
     getOverlayKind(settings?.path),
     settings?.sport,
@@ -125,7 +161,8 @@ function PlaceDetail({ title, place, formatAge, now }: { title: string; place: U
     <Detail label={title}>
       {place ? (
         <>
-          {describeWhere(place) ?? 'Unknown location'}
+          <Country code={place.country} />
+          {describeWhere(place) ? <span className="ops-user-sub">{describeWhere(place)}</span> : null}
           <span className="ops-user-sub">
             {[describeDevice(place), isKnown(place.network) ? place.network : null].filter(Boolean).join(' · ') ||
               'Unknown browser'}
@@ -218,7 +255,10 @@ export function UsersSection({
 
       {rows.length ? (
         <div className="ops-setups-summary">
-          <Breakdown title="Country" entries={tally(rows, (user) => primaryPlace(user)?.country ?? null)} />
+          <Breakdown title="Country" entries={tally(rows, (user) => {
+              const code = primaryPlace(user)?.country;
+              return isKnown(code) ? countryName(code) : null;
+            })} />
           <Breakdown title="Browser" entries={tally(rows, (user) => primaryPlace(user)?.browser ?? null)} />
           <Breakdown title="OS" entries={tally(rows, (user) => primaryPlace(user)?.platform ?? null)} />
           <Breakdown title="Overlay" entries={tally(rows, (user) => getOverlayKind(user.settings?.path))} />
@@ -292,7 +332,7 @@ export function UsersSection({
                           )}
                         </td>
                         <td>
-                          {place?.country && isKnown(place.country) ? place.country : '—'}
+                          <Country code={place?.country} />
                           {isKnown(place?.city) ? <span className="ops-user-sub">{place!.city}</span> : null}
                         </td>
                         <td>
