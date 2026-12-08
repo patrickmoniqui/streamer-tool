@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { t } from '../lib/i18n';
 import type { GoalEvent, NhlGame } from '../lib/types';
 
 /**
@@ -126,7 +127,7 @@ export function ReplayClipTakeover({ clip }: { clip: ReplayClipState }) {
         />
       ) : null}
       <span className="replay-clip-tag">
-        <span className="replay-clip-badge">Replay</span>
+        <span className="replay-clip-badge">{t.replay}</span>
         {clip.label !== 'REPLAY' ? clip.label : null}
       </span>
     </div>

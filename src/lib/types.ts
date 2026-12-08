@@ -25,6 +25,8 @@ export interface OverlayConfig {
 
 export interface NamedValue {
   default: string;
+  /** NHL feeds add translations for some names (e.g. "Montréal"). */
+  fr?: string;
 }
 
 export interface ClockState {

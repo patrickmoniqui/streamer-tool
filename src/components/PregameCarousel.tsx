@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { formatDecimal, formatPercent, t } from '../lib/i18n';
 import type { PregameStats, PregameTeamStats } from '../lib/pregame';
 import type { NhlGame, TeamRecord } from '../lib/types';
 
@@ -14,9 +15,13 @@ interface Slide {
   homeNote?: string | null;
 }
 
-const pct = (value: number | null) => (value === null ? null : `${(value * 100).toFixed(1)}%`);
-const perGame = (value: number | null) => (value === null ? null : value.toFixed(2));
-const rank = (value: number | null) => (value === null ? null : `#${value} NHL`);
+const pct = (value: number | null) => (value === null ? null : formatPercent(value));
+const perGame = (value: number | null) => (value === null ? null : formatDecimal(value));
+const rank = (value: number | null) => (value === null ? null : t.leagueRank(value));
+const streak = (value: string | null) => {
+  const match = value?.match(/^([A-Z]+)(\d+)$/);
+  return match ? t.streak(match[1], Number(match[2])) : null;
+};
 
 function slide(
   key: string,
@@ -32,15 +37,15 @@ function slide(
 export function buildPregameSlides(stats: PregameStats): Slide[] {
   const { awayWins, homeWins } = stats.series;
   return [
-    slide('last10', 'Last 10 games', (team) => [team.last10, team.streak ? `Streak ${team.streak}` : null], stats),
+    slide('last10', t.last10, (team) => [team.last10, streak(team.streak)], stats),
     awayWins + homeWins > 0
-      ? { key: 'series', label: 'Season series', away: String(awayWins), home: String(homeWins) }
+      ? { key: 'series', label: t.seasonSeries, away: String(awayWins), home: String(homeWins) }
       : null,
-    slide('pp', 'Power play', (team) => [pct(team.ppPct), rank(team.ppRank)], stats),
-    slide('pk', 'Penalty kill', (team) => [pct(team.pkPct), rank(team.pkRank)], stats),
-    slide('gf', 'Goals for / game', (team) => [perGame(team.goalsFor), rank(team.goalsForRank)], stats),
-    slide('ga', 'Goals against / game', (team) => [perGame(team.goalsAgainst), rank(team.goalsAgainstRank)], stats),
-    slide('hot', 'Points · last 5 games', (team) => [team.hot?.name ?? null, team.hot ? `${team.hot.points} PTS` : null], stats),
+    slide('pp', t.powerPlay, (team) => [pct(team.ppPct), rank(team.ppRank)], stats),
+    slide('pk', t.pk, (team) => [pct(team.pkPct), rank(team.pkRank)], stats),
+    slide('gf', t.goalsForPerGame, (team) => [perGame(team.goalsFor), rank(team.goalsForRank)], stats),
+    slide('ga', t.goalsAgainstPerGame, (team) => [perGame(team.goalsAgainst), rank(team.goalsAgainstRank)], stats),
+    slide('hot', t.hotLast5, (team) => [team.hot?.name ?? null, team.hot ? t.points(team.hot.points) : null], stats),
   ].filter((item): item is Slide => item !== null);
 }
 
@@ -82,7 +87,7 @@ export function PregameCarousel({ game, stats }: { game: NhlGame; stats: Pregame
         <span className="game-start-copy pregame-copy">
           <span className="game-start-kicker">
             <span className="game-start-dot" aria-hidden="true" />
-            Starting soon
+            {t.startingSoon}
           </span>
           <span className="pregame-label">{current.label}</span>
         </span>

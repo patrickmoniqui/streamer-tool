@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { t } from '../lib/i18n';
 import { isUpcomingGame } from '../lib/gameSelection';
 import type { NhlGame, TeamRecord } from '../lib/types';
 
@@ -82,11 +83,11 @@ function TeamMark({ team, side }: { team: TeamRecord; side: 'away' | 'home' }) {
 
 export function GameStartFlash({ flash }: { flash: GameStartFlashState }) {
   return (
-    <div className="game-start-flash" role="status" aria-label="Game starting soon">
+    <div className="game-start-flash" role="status" aria-label={t.gameStartingSoon}>
       <div className="game-start-sweep" aria-hidden="true" />
       <TeamMark team={flash.away} side="away" />
       <div className="game-start-copy">
-        <span className="game-start-title">Game starting soon</span>
+        <span className="game-start-title">{t.gameStartingSoon}</span>
       </div>
       <TeamMark team={flash.home} side="home" />
     </div>

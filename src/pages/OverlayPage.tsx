@@ -9,6 +9,7 @@ import {
 import { fetchPublicGameScoreProfile } from '../lib/gameScoreProfile';
 import { mergeConfigOverrides, parseConfig, parseConfigOverrides } from '../lib/urlState';
 import { useOverlayData } from '../lib/useOverlayData';
+import { useLivePlayReloadBlocker, wasAutoReloaded } from '../lib/autoUpdate';
 import { findNextGame, findPreviousFinalGame } from '../lib/gameSelection';
 
 export function OverlayPage() {
@@ -63,7 +64,14 @@ export function OverlayPage() {
     [debugGoalAlignment, hasGame],
   );
 
+  useLivePlayReloadBlocker(
+    'scoreboard',
+    data.selectedGames.length ? data.selectedGames : data.selectedGame ? [data.selectedGame] : [],
+  );
+
   useEffect(() => {
+    // An auto-update reload is the same overlay still running, not a new load.
+    if (wasAutoReloaded) return;
     void trackAnalyticsEvent('overlay_loaded', config, { installId });
   }, [config, installId]);
 

@@ -1,4 +1,5 @@
 import { GameStartFlash, useGameStartFlash } from './GameStartFlash';
+import { localizedName, t } from '../lib/i18n';
 import { PregameCarousel } from './PregameCarousel';
 import { useAwaitingPuckDrop, usePregameStats } from '../lib/pregame';
 import { ReplayClipTakeover, useReplayClip, type ReplayClipOptions } from './ReplayClip';
@@ -98,11 +99,11 @@ function useRotatingLine(lines: string[]): string | null {
 }
 
 function getTeamName(team: TeamRecord): string {
-  return (team.commonName?.default ?? team.abbrev).toUpperCase();
+  return (localizedName(team.commonName) ?? team.abbrev).toUpperCase();
 }
 
 function getTeamLocation(team: TeamRecord): string {
-  return team.placeName?.default.toUpperCase() ?? '';
+  return localizedName(team.placeName)?.toUpperCase() ?? '';
 }
 
 function getTeamLogo(team: TeamRecord): string | undefined {
@@ -229,14 +230,8 @@ function CompactTeam({
 }
 
 function getCompactMetaText(game: NhlGame, detail: string): string {
-  const badge = getStatusBadge(game);
-
-  if (badge === 'FINAL') {
-    return detail === 'REGULATION' ? 'FINAL' : `FINAL ${detail}`;
-  }
-
-  if (badge === 'UP NEXT') {
-    return detail;
+  if (isFinalGame(game)) {
+    return detail === t.regulation ? t.final : t.finalWith(detail);
   }
 
   return detail;
@@ -322,7 +317,7 @@ function useDisplayedStatusDetail(
 
   // Past puck time, or "live" with the first period clock still at 20:00.
   if (awaitingPuckDrop) {
-    return 'STARTING SOON';
+    return t.startingSoon;
   }
 
   if (!isUpcomingGame(game)) {
@@ -375,7 +370,7 @@ export function ScoreboardCard({
   debugGameStart = null,
   replayClips = null,
   className,
-  emptyLabel = 'No game scheduled',
+  emptyLabel = t.noGameScheduled,
 }: ScoreboardCardProps) {
   const gameStartFlash = useGameStartFlash(game, debugGameStart);
   const showCreditReveal = useCreditReveal(showCredit);
@@ -485,7 +480,7 @@ export function ScoreboardCard({
   }
 
   const statusTone = awaitingPuckDrop ? 'upcoming' : getStatusTone(game);
-  const statusBadge = awaitingPuckDrop ? 'PREGAME' : getStatusBadge(game);
+  const statusBadge = awaitingPuckDrop ? t.pregame : getStatusBadge(game);
   const isCompact = layout === 'compact';
   const situationInfo = getSituationInfo(game);
   const clockRunning = Boolean(game.clock?.running);
@@ -518,7 +513,7 @@ export function ScoreboardCard({
                 <CompactSituation info={situationInfo} clockRunning={clockRunning} />
               ) : compactNextGame ? (
                 <div className="compact-meta-series">
-                  <span className="compact-next-label">Next </span>
+                  <span className="compact-next-label">{t.nextShort} </span>
                   {compactNextGame}
                 </div>
               ) : compactSeriesState ? (

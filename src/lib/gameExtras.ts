@@ -1,4 +1,5 @@
 import { formatPeriodLabel } from './format';
+import { LOCALE, t } from './i18n';
 import { isFinalGame, isLiveGame, isUpcomingGame } from './gameSelection';
 import type { GoalEvent, NhlGame, SituationTeam, TeamRecord } from './types';
 
@@ -66,17 +67,17 @@ export function getTeamFacts(game: NhlGame, team: TeamRecord): string[] {
   }
 
   if ((isLiveGame(game) || isFinalGame(game)) && typeof team.sog === 'number') {
-    return [`${team.sog} SOG`];
+    return [t.shotsOnGoal(team.sog)];
   }
 
   return [];
 }
 
 function formatGoalStrength(goal: GoalEvent): string | null {
-  if (goal.goalModifier === 'empty-net') return 'EN';
-  if (goal.goalModifier === 'penalty-shot') return 'PS';
-  if (goal.strength === 'pp') return 'PP';
-  if (goal.strength === 'sh') return 'SH';
+  if (goal.goalModifier === 'empty-net') return t.goalStrength.en;
+  if (goal.goalModifier === 'penalty-shot') return t.goalStrength.ps;
+  if (goal.strength === 'pp') return t.goalStrength.pp;
+  if (goal.strength === 'sh') return t.goalStrength.sh;
   return null;
 }
 
@@ -100,7 +101,7 @@ export function getLastGoalLine(game: NhlGame): string | null {
   const scorer = `${goal.teamAbbrev} ${goal.name.default}${strength ? ` (${strength})` : ''}`;
   const when = [period, goal.timeInPeriod].filter(Boolean).join(' ');
 
-  return ['Last goal', scorer, when].filter(Boolean).join(SEPARATOR);
+  return [t.lastGoal, scorer, when].filter(Boolean).join(SEPARATOR);
 }
 
 /** National TV first; local feeds only when there is no national one. */
@@ -115,7 +116,7 @@ export function getTvLine(game: NhlGame): string | null {
     new Set((national.length ? national : broadcasts).map((broadcast) => broadcast.network).filter(Boolean)),
   ).slice(0, 3);
 
-  return networks.length ? ['TV', ...networks].join(SEPARATOR) : null;
+  return networks.length ? [t.tv, ...networks].join(SEPARATOR) : null;
 }
 
 /** One-line compact fallback when there is no series or situation to show. */
@@ -131,7 +132,7 @@ export function getCompactFacts(game: NhlGame): string | null {
   }
 
   if (typeof awayTeam.sog === 'number' && typeof homeTeam.sog === 'number') {
-    return `SOG ${awayTeam.sog}–${homeTeam.sog}`;
+    return `${t.sog} ${awayTeam.sog}–${homeTeam.sog}`;
   }
 
   return null;
@@ -183,7 +184,7 @@ export function getSituationInfo(game: NhlGame): SituationInfo | null {
     kind: found.situation.powerPlay ? 'power-play' : 'empty-net',
     alignment: found.alignment,
     team: found.alignment === 'away' ? game.awayTeam : game.homeTeam,
-    strength: counts ? `${counts[0]} ON ${counts[1]}` : null,
+    strength: counts ? t.skatersOn(counts[0], counts[1]) : null,
     secondsRemaining:
       found.situation.powerPlay && typeof seconds === 'number' && seconds > 0 ? seconds : null,
   };
@@ -210,7 +211,7 @@ function startOfLocalDay(ms: number): number {
 /** "TONIGHT 7:00 PM", "TOMORROW 7:00 PM", "TUE 7:00 PM" or "DEC 16, 7:00 PM", in the viewer's time zone. */
 export function formatNextGameWhen(game: NhlGame, now = Date.now(), short = false): string {
   const startMs = new Date(game.startTimeUTC).getTime();
-  let time = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(startMs);
+  let time = new Intl.DateTimeFormat(LOCALE, { hour: 'numeric', minute: '2-digit' }).format(startMs);
 
   if (short) {
     // Fit the compact middle section: "7:00 p.m." -> "7 PM"; 24-hour times stay as they are.
@@ -222,15 +223,15 @@ export function formatNextGameWhen(game: NhlGame, now = Date.now(), short = fals
   if (short && days <= 0) {
     return time.toUpperCase();
   } else if (short && days >= 7) {
-    return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(startMs).toUpperCase();
+    return new Intl.DateTimeFormat(LOCALE, { month: 'short', day: 'numeric' }).format(startMs).toUpperCase();
   } else if (days <= 0) {
-    day = new Date(startMs).getHours() >= 17 ? 'Tonight' : 'Today';
+    day = new Date(startMs).getHours() >= 17 ? t.tonight : t.today;
   } else if (days === 1 && !short) {
-    day = 'Tomorrow';
+    day = t.tomorrow;
   } else if (days < 7) {
-    day = new Intl.DateTimeFormat(undefined, { weekday: 'short' }).format(startMs);
+    day = new Intl.DateTimeFormat(LOCALE, { weekday: 'short' }).format(startMs);
   } else {
-    day = `${new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(startMs)},`;
+    day = `${new Intl.DateTimeFormat(LOCALE, { month: 'short', day: 'numeric' }).format(startMs)},`;
   }
 
   return `${day} ${time}`.toUpperCase();
@@ -243,7 +244,7 @@ export function getNextGameLine(nextGame: NhlGame | null, now = Date.now()): str
   }
 
   return [
-    'Next game',
+    t.nextGame,
     `${nextGame.awayTeam.abbrev} @ ${nextGame.homeTeam.abbrev}`,
     formatNextGameWhen(nextGame, now),
   ].join(SEPARATOR);

@@ -1,27 +1,28 @@
 import type { PenaltyAlertState } from '../lib/usePenaltyAlert';
+import { penaltyName, t } from '../lib/i18n';
 
 const PENALTY_TYPES: Record<string, string> = {
-  MIN: 'Minor',
-  MAJ: 'Major',
-  BEN: 'Bench minor',
-  MIS: 'Misconduct',
-  GMI: 'Game misconduct',
-  MAT: 'Match',
-  PS: 'Penalty shot',
+  MIN: t.penaltyMinor,
+  MAJ: t.penaltyMajor,
+  BEN: t.penaltyBenchMinor,
+  MIS: t.penaltyMisconduct,
+  GMI: t.penaltyGameMisconduct,
+  MAT: t.penaltyMatch,
+  PS: t.penaltyShot,
 };
 
 function formatDescription(desc: string | null): string {
-  if (!desc) return 'Penalty';
-  const text = desc.replace(/-/g, ' ').trim();
+  const text = penaltyName(desc)?.trim();
+  if (!text) return t.penalty;
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /** Same card as the goal scorer, coloured for the penalized team. */
 export function PenaltyAlert({ alert }: { alert: PenaltyAlertState }) {
   const { penalty, team } = alert;
-  const playerName = penalty.player?.name ?? (penalty.servedBy ? `Served by ${penalty.servedBy}` : team.abbrev);
+  const playerName = penalty.player?.name ?? (penalty.servedBy ? t.servedBy(penalty.servedBy) : team.abbrev);
   const number = penalty.player?.number;
-  const minutes = penalty.duration ? `${penalty.duration} MIN` : null;
+  const minutes = penalty.duration ? t.minutes(penalty.duration) : null;
   const kind = penalty.type ? PENALTY_TYPES[penalty.type] : undefined;
   const logo = team.logo ?? team.darkLogo;
 
@@ -36,7 +37,7 @@ export function PenaltyAlert({ alert }: { alert: PenaltyAlertState }) {
           {minutes ? <span className="goal-flash-scorer-tag">{minutes}</span> : null}
         </div>
         <div className="goal-flash-scorer-assists">
-          <span className="goal-flash-scorer-label">{kind && kind !== 'Minor' ? kind : 'Penalty'}</span>
+          <span className="goal-flash-scorer-label">{kind && penalty.type !== 'MIN' ? kind : t.penalty}</span>
           {formatDescription(penalty.desc)}
         </div>
       </div>

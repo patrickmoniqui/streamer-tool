@@ -1,4 +1,5 @@
 import { useState, type CSSProperties } from 'react';
+import { t } from '../lib/i18n';
 import type { GoalAnimationStyle, GoalEvent, TeamRecord } from '../lib/types';
 
 export interface GoalFlashState {
@@ -18,8 +19,8 @@ export interface GoalFlashState {
 const SCORER_CARD_DELAY_MS = 10_000;
 
 const STRENGTH_LABELS: Record<string, string> = {
-  pp: 'PPG',
-  sh: 'SHG',
+  pp: t.ppg,
+  sh: t.shg,
 };
 
 function getOrdinalPeriod(scorer: GoalEvent): string | null {
@@ -27,18 +28,18 @@ function getOrdinalPeriod(scorer: GoalEvent): string | null {
   const number = descriptor?.number ?? scorer.period;
 
   if (descriptor?.periodType === 'OT') {
-    return number && number > 4 ? `${number - 3}OT` : 'OT';
+    return t.ot(number && number > 4 ? number - 3 : 1);
   }
 
   if (descriptor?.periodType === 'SO') {
-    return 'SO';
+    return t.so;
   }
 
   if (!number) {
     return null;
   }
 
-  return ['1st', '2nd', '3rd'][number - 1] ?? `${number}th`;
+  return t.ordinal(number);
 }
 
 function getScorerTags(scorer: GoalEvent): string[] {
@@ -50,11 +51,11 @@ function getScorerTags(scorer: GoalEvent): string[] {
   }
 
   if (scorer.goalModifier === 'empty-net') {
-    tags.push('ENG');
+    tags.push(t.eng);
   }
 
   if (scorer.goalModifier === 'penalty-shot') {
-    tags.push('PS');
+    tags.push(t.penaltyShotTag);
   }
 
   return tags;
@@ -116,7 +117,7 @@ function GoalScorerCard({ goalFlash, scorer }: { goalFlash: GoalFlashState; scor
         <div className="goal-flash-scorer-assists">
           {assists.length ? (
             <>
-              <span className="goal-flash-scorer-label">Assists</span>
+              <span className="goal-flash-scorer-label">{t.assists}</span>
               {assists
                 .map((assist) =>
                   assist.assistsToDate
@@ -126,7 +127,7 @@ function GoalScorerCard({ goalFlash, scorer }: { goalFlash: GoalFlashState; scor
                 .join(', ')}
             </>
           ) : (
-            <span className="goal-flash-scorer-label">Unassisted</span>
+            <span className="goal-flash-scorer-label">{t.unassisted}</span>
           )}
           {period || scorer.timeInPeriod ? (
             <span className="goal-flash-scorer-time">
@@ -191,7 +192,7 @@ export function GoalFlash({
           ))}
         </div>
         <div className="goal-flash-content">
-          <div className="goal-flash-kicker">GOAL!</div>
+          <div className="goal-flash-kicker">{t.goal}</div>
           <div className="goal-flash-team">
             <LogoMark goalFlash={goalFlash} className="goal-flash-logo" />
             <span className="goal-flash-abbrev">{goalFlash.team.abbrev}</span>

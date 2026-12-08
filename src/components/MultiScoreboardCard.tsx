@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { t } from '../lib/i18n';
 import {
   getStatusBadge,
   getStatusDetail,
@@ -52,7 +53,7 @@ function getTeamLogo(gameTeam: NhlGame['awayTeam']): string | undefined {
 }
 
 function getFooterText(gameCount: number): string {
-  return gameCount === 1 ? 'Live look-in' : `${gameCount} live games`;
+  return gameCount === 1 ? t.liveLookIn : t.liveGames(gameCount);
 }
 
 export function MultiScoreboardCard({
@@ -65,7 +66,7 @@ export function MultiScoreboardCard({
   showCredit,
   debugGoalFlash = null,
   className,
-  emptyLabel = 'No live games available',
+  emptyLabel = t.noLiveGames,
 }: MultiScoreboardCardProps) {
   const showCreditReveal = useCreditReveal(showCredit);
   const isCompact = layout === 'compact';
@@ -272,7 +273,7 @@ export function MultiScoreboardCard({
     >
       {!isCompact ? (
         <div className="scorebug-header">
-          <div className="status-pill status-pill-live">MULTI</div>
+          <div className="status-pill status-pill-live">{t.multi}</div>
           <div className="status-rail" />
           <div className="status-detail">{getFooterText(games.length)}</div>
         </div>

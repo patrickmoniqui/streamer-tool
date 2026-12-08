@@ -9,6 +9,8 @@ const rootDir = fileURLToPath(new URL('.', import.meta.url));
 export default defineConfig(({ command }) => {
   const useLocalWorker = process.env.USE_LOCAL_WORKER === '1';
   const buildNumber = process.env.GITHUB_RUN_NUMBER ?? '';
+  // Open overlays compare this with version.json to know a new deploy is out.
+  const buildId = process.env.GITHUB_SHA ? `${process.env.GITHUB_SHA.slice(0, 12)}.${buildNumber}` : '';
   const proxyTarget = useLocalWorker
     ? 'http://127.0.0.1:8787'
     : 'https://api-web.nhle.com/v1';
@@ -38,9 +40,17 @@ export default defineConfig(({ command }) => {
     define: {
       __APP_VERSION__: JSON.stringify(packageJson.version),
       __APP_BUILD_NUMBER__: JSON.stringify(buildNumber),
+      __APP_BUILD_ID__: JSON.stringify(buildId),
     },
     plugins: [
       react(),
+      {
+        name: 'build-version-file',
+        generateBundle() {
+          if (!buildId) return;
+          this.emitFile({ type: 'asset', fileName: 'version.json', source: JSON.stringify({ build: buildId }) });
+        },
+      },
       {
         name: 'globe-channel-route',
         configureServer(server) {

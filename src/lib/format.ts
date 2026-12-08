@@ -1,5 +1,6 @@
 import { isFinalGame, isLiveGame } from './gameSelection';
 import type { NhlGame } from './types';
+import { LOCALE, t } from './i18n';
 
 const UPCOMING_COUNTDOWN_WINDOW_MS = 24 * 60 * 60 * 1_000;
 
@@ -49,19 +50,7 @@ function formatSoccerClockLabel(clockText: string, offsetSeconds = 0): string {
 }
 
 function ordinal(value: number): string {
-  if (value === 1) {
-    return '1st';
-  }
-
-  if (value === 2) {
-    return '2nd';
-  }
-
-  if (value === 3) {
-    return '3rd';
-  }
-
-  return `${value}th`;
+  return t.ordinal(value);
 }
 
 export function formatPeriodLabel(game: NhlGame): string {
@@ -73,33 +62,33 @@ export function formatPeriodLabel(game: NhlGame): string {
 
   if (game.sport === 'soccer') {
     if (descriptor.periodType === 'HALFTIME') {
-      return 'HT';
+      return t.halfTime;
     }
 
     if (descriptor.periodType === 'EXTRA_TIME') {
-      return 'ET';
+      return t.extraTime;
     }
 
     if (descriptor.periodType === 'PENALTY_SHOOTOUT') {
-      return 'PK';
+      return t.penaltiesShootout;
     }
 
-    return descriptor.number === 1 ? '1H' : descriptor.number === 2 ? '2H' : '';
+    return descriptor.number === 1 || descriptor.number === 2 ? t.half(descriptor.number) : '';
   }
 
   if (descriptor.periodType === 'SO') {
-    return 'SO';
+    return t.so;
   }
 
   if (descriptor.periodType === 'OT') {
-    return descriptor.number > 4 ? `${descriptor.number - 3}OT` : 'OT';
+    return t.ot(descriptor.number > 4 ? descriptor.number - 3 : 1);
   }
 
   return ordinal(descriptor.number);
 }
 
 export function formatStartTime(isoTime: string): string {
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat(LOCALE, {
     month: 'short',
     day: 'numeric',
     hour: 'numeric',
@@ -108,7 +97,7 @@ export function formatStartTime(isoTime: string): string {
 }
 
 export function formatGameDate(isoTime: string): string {
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat(LOCALE, {
     month: 'short',
     day: 'numeric',
   }).format(new Date(isoTime));
@@ -151,7 +140,7 @@ export function getUpcomingCountdownDetail(
   const minutes = Math.floor((totalSeconds % 3_600) / 60);
   const seconds = totalSeconds % 60;
 
-  return `In ${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  return t.countdown(`${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`);
 }
 
 export function getStatusBadge(game: NhlGame): string {
@@ -159,17 +148,17 @@ export function getStatusBadge(game: NhlGame): string {
     const clock = game.clock;
 
     if (clock?.inIntermission) {
-      return 'INT';
+      return t.intermissionShort;
     }
 
-    return 'LIVE';
+    return t.live;
   }
 
   if (isFinalGame(game)) {
-    return 'FINAL';
+    return t.final;
   }
 
-  return 'UP NEXT';
+  return t.upNext;
 }
 
 export function getStatusDetail(
@@ -200,34 +189,34 @@ export function getStatusDetail(
         return game.statusDetail.toUpperCase();
       }
 
-      return period || 'IN PROGRESS';
+      return period || t.inProgress;
     }
 
     if (clock?.inIntermission) {
-      return period ? `${period} INTERMISSION` : 'INTERMISSION';
+      return period ? t.periodIntermission(period) : t.intermission;
     }
 
     if (showClock && clock?.timeRemaining) {
       return period ? `${period} • ${clock.timeRemaining}` : clock.timeRemaining;
     }
 
-    return period ? `${period} PERIOD` : 'IN PROGRESS';
+    return period ? t.periodLabel(period) : t.inProgress;
   }
 
   if (isFinalGame(game)) {
     if (game.sport === 'soccer') {
-      return game.statusDetail?.toUpperCase() ?? 'FULL TIME';
+      return game.statusDetail?.toUpperCase() ?? t.fullTime;
     }
 
     if (game.periodDescriptor?.periodType === 'OT') {
-      return 'OVERTIME';
+      return t.overtime;
     }
 
     if (game.periodDescriptor?.periodType === 'SO') {
-      return 'SHOOTOUT';
+      return t.shootout;
     }
 
-    return 'REGULATION';
+    return t.regulation;
   }
 
   const upcomingDetailMode = options.upcomingDetailMode ?? 'default';
@@ -268,7 +257,7 @@ export function getSeriesLine(game: NhlGame): string | null {
   }
 
   if (series.gameNumberOfSeries) {
-    parts.push(`Game ${series.gameNumberOfSeries}`);
+    parts.push(t.seriesGame(series.gameNumberOfSeries));
   }
 
   parts.push(
@@ -286,12 +275,12 @@ export function getCompactSeriesState(game: NhlGame): string | null {
   }
 
   if (series.topSeedWins === series.bottomSeedWins) {
-    return `Series tied ${series.topSeedWins}-${series.bottomSeedWins}`;
+    return t.seriesTied(`${series.topSeedWins}-${series.bottomSeedWins}`);
   }
 
   if (series.topSeedWins > series.bottomSeedWins) {
-    return `${series.topSeedTeamAbbrev} leads ${series.topSeedWins}-${series.bottomSeedWins}`;
+    return t.seriesLeads(series.topSeedTeamAbbrev, `${series.topSeedWins}-${series.bottomSeedWins}`);
   }
 
-  return `${series.bottomSeedTeamAbbrev} leads ${series.bottomSeedWins}-${series.topSeedWins}`;
+  return t.seriesLeads(series.bottomSeedTeamAbbrev, `${series.bottomSeedWins}-${series.topSeedWins}`);
 }

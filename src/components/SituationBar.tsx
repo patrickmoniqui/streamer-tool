@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { t } from '../lib/i18n';
 import { formatSeconds, getPowerPlayLength, type SituationInfo } from '../lib/gameExtras';
 
 /**
@@ -59,7 +60,7 @@ export function RowSituation({ info, clockRunning }: { info: SituationInfo; cloc
     <>
       <span className={`team-situation team-situation-${info.kind}`} role="status">
         <span className="status-pill status-pill-live team-situation-pill">
-          {info.kind === 'power-play' ? 'Power play' : 'Empty net'}
+          {info.kind === 'power-play' ? t.powerPlay : t.emptyNet}
         </span>
         {clock ? <span className="team-situation-clock">{formatSeconds(clock.seconds)}</span> : null}
       </span>
@@ -74,7 +75,7 @@ export function CompactSituation({ info, clockRunning }: { info: SituationInfo; 
 
   return (
     <div className={`compact-situation compact-situation-${info.kind}`} role="status">
-      {info.team.abbrev} {info.kind === 'power-play' ? 'PP' : 'EMPTY NET'}
+      {info.team.abbrev} {info.kind === 'power-play' ? t.powerPlayShort : t.emptyNetShort}
       {clock ? <span className="compact-situation-clock">{formatSeconds(clock.seconds)}</span> : null}
     </div>
   );

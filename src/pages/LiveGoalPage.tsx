@@ -9,6 +9,7 @@ import {
   useSelectedGamesGoalFlash,
 } from '../lib/useGoalEffects';
 import { useOverlayData } from '../lib/useOverlayData';
+import { useLivePlayReloadBlocker, wasAutoReloaded } from '../lib/autoUpdate';
 
 function parseDebugGoal(search: string): 'away' | 'home' | null {
   const value = new URLSearchParams(search).get('debugGoal')?.toLowerCase();
@@ -39,7 +40,10 @@ export function LiveGoalPage() {
 
   useGoalHorn(activeGoalFlash, config.muted);
 
+  useLivePlayReloadBlocker('live-goal', gamesToWatch);
+
   useEffect(() => {
+    if (wasAutoReloaded) return;
     void trackAnalyticsEvent('live_goal_overlay_loaded', config, { installId });
   }, [config, installId]);
 
