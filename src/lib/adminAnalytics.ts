@@ -143,6 +143,8 @@ export interface ErrorPoint {
 
 export interface ErrorSummary {
   recentWindowMs: number;
+  /** The errors chart's own bucket size (it reads hourly/daily rollups); older Workers leave it out. */
+  bucketMs?: number;
   series: ErrorPoint[];
   totals: OutcomeCounts;
   recent: { worker: OutcomeCounts; upstream: OutcomeCounts; overlayIssues: number };

@@ -914,7 +914,7 @@ export function AdminPage() {
         errors={dashboard?.errors}
         range={range}
         rangeLabel={RANGE_LABELS[range]}
-        bucketMs={dashboard?.bucketMs ?? 60_000}
+        bucketMs={dashboard?.errors?.bucketMs ?? dashboard?.bucketMs ?? 60_000}
         rangeMs={dashboard?.rangeMs ?? 3_600_000}
         endAt={dashboard?.generatedAt ?? now}
         now={now}

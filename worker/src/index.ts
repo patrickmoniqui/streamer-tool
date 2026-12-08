@@ -1920,6 +1920,17 @@ async function ensureOpsSchema(db: D1Database): Promise<void> {
         PRIMARY KEY (bucket, route, outcome)
       )
     `),
+    // request_stats summed per hour and per day, so the dashboard reads a few hundred rows instead of every minute.
+    db.prepare(`
+      CREATE TABLE IF NOT EXISTS request_stats_rollup (
+        size INTEGER NOT NULL,
+        bucket INTEGER NOT NULL,
+        route TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        count INTEGER NOT NULL,
+        PRIMARY KEY (size, bucket, route, outcome)
+      )
+    `),
     db.prepare(`
       CREATE TABLE IF NOT EXISTS client_issue_stats (
         bucket INTEGER NOT NULL,
@@ -1991,6 +2002,11 @@ function countRequest(route: string, outcome: RequestOutcome, now = Date.now()):
   }
 }
 
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+const REQUEST_ROLLUP_SIZES = [HOUR_MS, DAY_MS];
+const REQUEST_ROLLUP_RETENTION_MS: Record<number, number> = { [HOUR_MS]: CONCURRENCY_RETENTION_MS, [DAY_MS]: 400 * DAY_MS };
+
 async function flushRequestCounters(env: Env): Promise<void> {
   const db = getAnalyticsDb(env);
 
@@ -2008,12 +2024,22 @@ async function flushRequestCounters(env: Env): Promise<void> {
       INSERT INTO request_stats (bucket, route, outcome, count) VALUES (?, ?, ?, ?)
       ON CONFLICT(bucket, route, outcome) DO UPDATE SET count = count + excluded.count
     `);
+    const rollup = db.prepare(`
+      INSERT INTO request_stats_rollup (size, bucket, route, outcome, count) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(size, bucket, route, outcome) DO UPDATE SET count = count + excluded.count
+    `);
 
-    for (let index = 0; index < entries.length; index += 50) {
+    for (let index = 0; index < entries.length; index += 20) {
       await db.batch(
-        entries.slice(index, index + 50).map(([key, count]) => {
-          const [bucket, route, outcome] = key.split('|');
-          return statement.bind(Number(bucket), route, outcome, count);
+        entries.slice(index, index + 20).flatMap(([key, count]) => {
+          const [bucketText, route, outcome] = key.split('|');
+          const bucket = Number(bucketText);
+          return [
+            statement.bind(bucket, route, outcome, count),
+            ...REQUEST_ROLLUP_SIZES.map((size) =>
+              rollup.bind(size, Math.floor(bucket / size) * size, route, outcome, count),
+            ),
+          ];
         }),
       );
     }
@@ -2183,6 +2209,11 @@ async function pruneOpsData(db: D1Database, now: number): Promise<void> {
       .bind(now - CONCURRENCY_RETENTION_MS),
     db.prepare('DELETE FROM health_checks WHERE checked_at < ?').bind(now - HEALTH_RETENTION_MS),
     db.prepare('DELETE FROM request_stats WHERE bucket < ?').bind(now - CONCURRENCY_RETENTION_MS),
+    ...REQUEST_ROLLUP_SIZES.map((size) =>
+      db
+        .prepare('DELETE FROM request_stats_rollup WHERE size = ? AND bucket < ?')
+        .bind(size, now - REQUEST_ROLLUP_RETENTION_MS[size]),
+    ),
     db.prepare('DELETE FROM client_issue_stats WHERE bucket < ?').bind(now - CONCURRENCY_RETENTION_MS),
     db.prepare('DELETE FROM overlay_daily_owners WHERE day < ?').bind(trendDayKey(now - TREND_MAX_DAYS * 86_400_000)),
   ]);
@@ -2654,22 +2685,43 @@ async function handleAlertTest(request: Request, env: Env): Promise<Response> {
 }
 
 /** Errors users hit: Worker responses, upstream API refusals and what overlays report. */
-async function fetchErrorSummary(db: D1Database, now: number, since: number, bucketMs: number) {
+/**
+ * Request counts for the errors chart: the last hour from the minute table, longer ranges
+ * from the hourly or daily rollup (a 24h pass over minutes read ~13k rows every refresh).
+ */
+function errorChartSource(rangeMs: number): { bucketMs: number; rollup: number | null } {
+  if (rangeMs <= HOUR_MS) return { bucketMs: 60_000, rollup: null };
+  if (rangeMs <= 7 * DAY_MS) return { bucketMs: HOUR_MS, rollup: HOUR_MS };
+  return { bucketMs: DAY_MS, rollup: DAY_MS };
+}
+
+async function fetchErrorSummary(db: D1Database, now: number, since: number, rangeMs: number) {
   const recentSince = now - ERROR_RECENT_WINDOW_MS;
-  // One pass over request_stats feeds both the chart and the per-route totals (it was two, ~10k rows each).
+  const { bucketMs, rollup } = errorChartSource(rangeMs);
+  const chartSince = Math.floor(since / bucketMs) * bucketMs;
   const [byBucketRoute, issueSeries, recent, recentIssues, issueKinds, overlaysWithIssues] =
     await db.batch<Record<string, unknown>>([
-      db
-        .prepare(
-          `
-            SELECT (CAST(bucket AS INTEGER) / CAST(?1 AS INTEGER)) * CAST(?1 AS INTEGER) AS t, route, outcome,
-              SUM(count) AS n
-            FROM request_stats
-            WHERE bucket >= ?2
-            GROUP BY t, route, outcome
-          `,
-        )
-        .bind(bucketMs, since),
+      rollup
+        ? db
+            .prepare(
+              `
+                SELECT bucket AS t, route, outcome, count AS n
+                FROM request_stats_rollup
+                WHERE size = ?1 AND bucket >= ?2
+              `,
+            )
+            .bind(rollup, chartSince)
+        : db
+            .prepare(
+              `
+                SELECT (CAST(bucket AS INTEGER) / CAST(?1 AS INTEGER)) * CAST(?1 AS INTEGER) AS t, route, outcome,
+                  SUM(count) AS n
+                FROM request_stats
+                WHERE bucket >= ?2
+                GROUP BY t, route, outcome
+              `,
+            )
+            .bind(bucketMs, chartSince),
       db
         .prepare(
           `
@@ -2679,7 +2731,7 @@ async function fetchErrorSummary(db: D1Database, now: number, since: number, buc
             GROUP BY t
           `,
         )
-        .bind(bucketMs, since),
+        .bind(bucketMs, chartSince),
       db
         .prepare(
           `
@@ -2764,6 +2816,7 @@ async function fetchErrorSummary(db: D1Database, now: number, since: number, buc
 
   return {
     recentWindowMs: ERROR_RECENT_WINDOW_MS,
+    bucketMs,
     series: [...points.entries()]
       .sort(([a], [b]) => a - b)
       .map(([t, point]) => ({
@@ -2973,7 +3026,7 @@ async function handleAnalyticsDashboard(request: Request, env: Env): Promise<Res
           .prepare(
             `
               SELECT check_name, checked_at, latency_ms, status_code, detail
-              FROM health_checks
+              FROM health_checks INDEXED BY idx_health_checks_time
               WHERE ok = 0 AND checked_at >= ?
               ORDER BY checked_at DESC
               LIMIT 20
@@ -2981,7 +3034,7 @@ async function handleAnalyticsDashboard(request: Request, env: Env): Promise<Res
           )
           .bind(healthSince),
       ]);
-    const errors = await fetchErrorSummary(db, now, since, bucketMs);
+    const errors = await fetchErrorSummary(db, now, since, rangeMs);
     const cronRow = await db.prepare("SELECT value FROM ops_state WHERE key = 'cron'").first<{ value: string }>();
     let cron: CronState | null = null;
 
