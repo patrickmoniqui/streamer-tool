@@ -1,4 +1,6 @@
 import { GameStartFlash, useGameStartFlash } from './GameStartFlash';
+import { PregameCarousel } from './PregameCarousel';
+import { useAwaitingPuckDrop, usePregameStats } from '../lib/pregame';
 import { ReplayClipTakeover, useReplayClip, type ReplayClipOptions } from './ReplayClip';
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -240,18 +242,11 @@ function getCompactMetaText(game: NhlGame, detail: string): string {
   return detail;
 }
 
-/** Past puck time but the feed hasn't gone live yet (anthems, warmups, a short delay). */
-const STARTING_SOON_WINDOW_MS = 90 * 60_000;
-
-function isPastScheduledStart(game: NhlGame, now: number): boolean {
-  const startMs = new Date(game.startTimeUTC).getTime();
-  return Number.isFinite(startMs) && now >= startMs && now - startMs < STARTING_SOON_WINDOW_MS;
-}
-
 function useDisplayedStatusDetail(
   game: NhlGame | null,
   showClock: boolean,
   previousGame: NhlGame | null,
+  awaitingPuckDrop = false,
 ): string {
   const [showPrimaryUpcomingDetail, setShowPrimaryUpcomingDetail] = useState(true);
   const [now, setNow] = useState(() => Date.now());
@@ -325,16 +320,17 @@ function useDisplayedStatusDetail(
     return '';
   }
 
+  // Past puck time, or "live" with the first period clock still at 20:00.
+  if (awaitingPuckDrop) {
+    return 'STARTING SOON';
+  }
+
   if (!isUpcomingGame(game)) {
     return getStatusDetail(game, showClock, previousGame, {
       liveClockOffsetSeconds: hasLiveSoccerClock
         ? Math.floor((now - liveClockBaseMs) / 1_000)
         : 0,
     });
-  }
-
-  if (isPastScheduledStart(game, now)) {
-    return 'STARTING SOON';
   }
 
   if (hasCountdownDetail) {
@@ -385,7 +381,12 @@ export function ScoreboardCard({
   const showCreditReveal = useCreditReveal(showCredit);
   const goalFlash = useGoalFlash(game);
   const replayClip = useReplayClip(layout === 'compact' ? game : null, replayClips);
-  const statusDetail = useDisplayedStatusDetail(game, showClock, previousGame);
+  const awaitingPuckDrop = useAwaitingPuckDrop(game);
+  const statusDetail = useDisplayedStatusDetail(game, showClock, previousGame, awaitingPuckDrop);
+  const pregameStats = usePregameStats(
+    game && game.sport !== 'soccer' ? game.id : null,
+    awaitingPuckDrop,
+  );
   const [manualGoalFlash, setManualGoalFlash] = useState<GoalFlashState | null>(null);
 
   useEffect(() => {
@@ -483,7 +484,8 @@ export function ScoreboardCard({
     );
   }
 
-  const statusTone = getStatusTone(game);
+  const statusTone = awaitingPuckDrop ? 'upcoming' : getStatusTone(game);
+  const statusBadge = awaitingPuckDrop ? 'PREGAME' : getStatusBadge(game);
   const isCompact = layout === 'compact';
   const situationInfo = getSituationInfo(game);
   const clockRunning = Boolean(game.clock?.running);
@@ -538,7 +540,7 @@ export function ScoreboardCard({
         <>
           <div className="scorebug-header">
             <div className={`status-pill status-pill-${statusTone}`}>
-              {getStatusBadge(game)}
+              {statusBadge}
             </div>
             <div className="status-rail" />
             <div className="status-detail">{statusDetail}</div>
@@ -578,7 +580,11 @@ export function ScoreboardCard({
         />
       ) : null}
       {activePenalty ? <PenaltyAlert key={activePenalty.key} alert={activePenalty} /> : null}
-      {gameStartFlash && !activeGoalFlash ? <GameStartFlash key={gameStartFlash.key} flash={gameStartFlash} /> : null}
+      {gameStartFlash && !activeGoalFlash ? (
+        <GameStartFlash key={gameStartFlash.key} flash={gameStartFlash} />
+      ) : awaitingPuckDrop && pregameStats && !activeGoalFlash ? (
+        <PregameCarousel game={game} stats={pregameStats} />
+      ) : null}
       <ScorebugCreditWatermark visible={showCreditReveal} />
     </div>
   );

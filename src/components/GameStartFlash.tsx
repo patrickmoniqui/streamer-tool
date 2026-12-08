@@ -86,10 +86,6 @@ export function GameStartFlash({ flash }: { flash: GameStartFlashState }) {
       <div className="game-start-sweep" aria-hidden="true" />
       <TeamMark team={flash.away} side="away" />
       <div className="game-start-copy">
-        <span className="game-start-kicker">
-          <span className="game-start-dot" aria-hidden="true" />
-          {flash.sport === 'soccer' ? 'Kickoff' : 'Puck drop'}
-        </span>
         <span className="game-start-title">Game starting soon</span>
       </div>
       <TeamMark team={flash.home} side="home" />

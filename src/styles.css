@@ -3879,3 +3879,143 @@ body.globe-transparent-shell {
     animation: none;
   }
 }
+
+/* Pregame stats carousel: same panel as "Game starting soon", one matchup stat at a time (PregameCarousel.tsx). */
+.game-start-flash.pregame-carousel {
+  display: block;
+  animation: pregame-in 0.6s ease both;
+}
+
+.pregame-slide {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  height: 100%;
+}
+
+.pregame-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 1 34%;
+  min-width: 0;
+  animation: pregame-side-in-away 0.5s cubic-bezier(0.16, 0.72, 0.24, 1) both;
+}
+
+.pregame-side-home {
+  flex-direction: row-reverse;
+  text-align: right;
+  animation-name: pregame-side-in-home;
+}
+
+.pregame-value-block {
+  display: grid;
+  min-width: 0;
+}
+
+.pregame-value {
+  overflow: hidden;
+  color: #fff;
+  font-family: "Barlow Condensed", "Arial Narrow", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 800;
+  line-height: 1;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.pregame-note {
+  color: rgba(255, 255, 255, 0.62);
+  font-family: "Barlow Condensed", "Arial Narrow", sans-serif;
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.pregame-copy {
+  flex: 1 1 auto;
+  animation: pregame-label-in 0.5s ease both;
+}
+
+.pregame-label {
+  color: #fff;
+  font-family: "Barlow Condensed", "Arial Narrow", sans-serif;
+  font-size: 1.25rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  line-height: 1.05;
+  text-transform: uppercase;
+}
+
+.scoreboard-card[data-layout="compact"] .pregame-value {
+  font-size: 1.5rem;
+}
+
+.scoreboard-card[data-layout="compact"] .pregame-label {
+  font-size: 1.05rem;
+  white-space: nowrap;
+}
+
+/* Stacked card: both teams on top, the stat name underneath. */
+.scoreboard-card:not([data-layout="compact"]) .game-start-flash.pregame-carousel {
+  display: block;
+}
+
+.scoreboard-card:not([data-layout="compact"]) .pregame-slide {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-areas:
+    "away home"
+    "copy copy";
+  align-content: center;
+  justify-items: center;
+  row-gap: 14px;
+}
+
+.scoreboard-card:not([data-layout="compact"]) .pregame-side {
+  flex-direction: column;
+  text-align: center;
+  gap: 8px;
+}
+
+.scoreboard-card:not([data-layout="compact"]) .pregame-side-away {
+  grid-area: away;
+}
+
+.scoreboard-card:not([data-layout="compact"]) .pregame-side-home {
+  grid-area: home;
+}
+
+.scoreboard-card:not([data-layout="compact"]) .pregame-copy {
+  grid-area: copy;
+  gap: 6px;
+}
+
+.scoreboard-card:not([data-layout="compact"]) .pregame-value {
+  font-size: 2rem;
+}
+
+@keyframes pregame-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes pregame-side-in-away {
+  from { opacity: 0; transform: translateX(-16px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes pregame-side-in-home {
+  from { opacity: 0; transform: translateX(16px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes pregame-label-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
