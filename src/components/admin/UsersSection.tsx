@@ -105,6 +105,47 @@ function primaryPlace(user: AdminUser): UserPlace | null {
   return user.overlay ?? user.setup;
 }
 
+/** This admin page's own build: the latest deploy. */
+const LATEST_BUILD = Number(__APP_BUILD_NUMBER__) || null;
+
+/** The build the user's overlay runs: a live heartbeat first, else the last overlay load. */
+function userBuild(user: AdminUser): { version: string | null; build: string | null } | null {
+  const live = user.live
+    .filter((entry) => entry.build || entry.version)
+    .sort((a, b) => Number(b.build ?? 0) - Number(a.build ?? 0))[0];
+  const source = live ?? user.overlay ?? user.setup;
+  return source?.build || source?.version ? { version: source.version ?? null, build: source.build ?? null } : null;
+}
+
+function formatBuild(info: { version: string | null; build: string | null } | null): string | null {
+  if (!info) return null;
+  return [info.version ? `v${info.version}` : null, info.build ? `#${info.build}` : null].filter(Boolean).join(' ');
+}
+
+/** How many deploys behind the latest; null when unknown (local builds, old records). */
+function buildsBehind(info: { build: string | null } | null): number | null {
+  const build = Number(info?.build);
+  return LATEST_BUILD && Number.isFinite(build) && build > 0 ? Math.max(0, LATEST_BUILD - build) : null;
+}
+
+function VersionCell({ user }: { user: AdminUser }) {
+  const info = userBuild(user);
+  const behind = buildsBehind(info);
+  if (!info) return <>—</>;
+  return (
+    <>
+      {formatBuild(info)}
+      {behind === null ? null : behind === 0 ? (
+        <span className="ops-user-sub">Latest</span>
+      ) : (
+        <span className="ops-user-sub is-issue">
+          {behind} {behind === 1 ? 'build' : 'builds'} behind
+        </span>
+      )}
+    </>
+  );
+}
+
 function searchText(user: AdminUser): string {
   const settings = user.settings;
   return [
@@ -173,6 +214,11 @@ function PlaceDetail({ title, place, formatAge, now }: { title: string; place: U
             {formatAge(place.at, now)}
             {place.path ? ` · ${place.path}` : ''}
           </span>
+          {place.build || place.version ? (
+            <span className="ops-user-sub">
+              {formatBuild({ version: place.version ?? null, build: place.build ?? null })}
+            </span>
+          ) : null}
         </>
       ) : null}
     </Detail>
@@ -322,6 +368,7 @@ export function UsersSection({
           <Breakdown title="Overlay" entries={tally(rows, (user) => getOverlayKind(user.settings?.path))} />
           <Breakdown title="Style" entries={tally(rows, (user) => label(STYLE_LABELS, user.settings?.style))} />
           <Breakdown title="Sound" entries={tally(rows, (user) => onOff(user.settings?.sound))} />
+          <Breakdown title="Version" entries={tally(rows, (user) => formatBuild(userBuild(user)))} />
         </div>
       ) : null}
 
@@ -338,6 +385,7 @@ export function UsersSection({
                   <th>Overlay</th>
                   <th>Look</th>
                   <th>Clock · Sound</th>
+                  <th>Version</th>
                   <th className="ops-num">Loads</th>
                 </tr>
               </thead>
@@ -416,11 +464,14 @@ export function UsersSection({
                         <td>
                           {settings ? `${onOff(settings.showClock) ?? '—'} · ${onOff(settings.sound) ?? '—'}` : '—'}
                         </td>
+                        <td>
+                          <VersionCell user={user} />
+                        </td>
                         <td className="ops-num">{user.overlayLoads.toLocaleString()}</td>
                       </tr>
                       {isOpen ? (
                         <tr className="ops-users-detail">
-                          <td colSpan={8}>
+                          <td colSpan={9}>
                             <dl>
                               <Detail label="Install ID">
                                 <code>{user.installId ?? user.id}</code>
@@ -477,7 +528,9 @@ export function UsersSection({
                                   {user.live.map((entry) => (
                                     <span key={entry.overlay} className="ops-user-sub">
                                       {LIVE_OVERLAY_LABELS[entry.overlay] ?? entry.overlay} · up{' '}
-                                      {formatAge(entry.since, now).replace(' ago', '')} · {entry.issues} issues
+                                      {formatAge(entry.since, now).replace(' ago', '')}
+                                      {entry.build || entry.version ? ` · ${formatBuild({ version: entry.version ?? null, build: entry.build ?? null })}` : ''}
+                                      {' '}· {entry.issues} issues
                                       {entry.lastIssue ? ` · last: ${entry.lastIssue}` : ''}
                                     </span>
                                   ))}

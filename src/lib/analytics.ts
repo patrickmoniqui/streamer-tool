@@ -317,6 +317,9 @@ export function startOverlayHeartbeat(options: OverlayHeartbeatOptions): () => v
     channel: options.channel?.trim().toLowerCase() || null,
     profileId: options.profileId?.trim() || null,
     url: getReportedPageUrl(),
+    // Which build is running now: auto-update reloads send no load event, only heartbeats.
+    appVersion: __APP_VERSION__,
+    buildNumber: __APP_BUILD_NUMBER__ || null,
   };
   let stopped = false;
   const stopWatching = watchOverlayErrors(url);

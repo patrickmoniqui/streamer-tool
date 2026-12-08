@@ -241,6 +241,9 @@ export interface UserPlace {
   path: string | null;
   /** The page URL itself (overlay link in OBS), secrets removed; null before URLs were recorded. */
   url?: string | null;
+  /** App version and build number it ran (null before versions were recorded). */
+  version?: string | null;
+  build?: string | null;
 }
 
 /** What an install's overlay runs, from its latest load (or the link it copied). */
@@ -280,6 +283,8 @@ export interface AdminUser {
     issues: number;
     lastIssue: string | null;
     url?: string | null;
+    version?: string | null;
+    build?: string | null;
   }>;
 }
 

@@ -1570,6 +1570,9 @@ async function ensureOverlayPresenceSchema(db: D1Database): Promise<void> {
     ['browser', 'TEXT'],
     // The overlay's own URL, for opening a streamer's exact setup.
     ['page_url', 'TEXT'],
+    // The build the overlay runs (it updates itself after deploys).
+    ['app_version', 'TEXT'],
+    ['build_number', 'TEXT'],
   ].filter(([name]) => !existing.has(name));
 
   for (const [name, definition] of additions) {
@@ -1716,8 +1719,9 @@ async function handleOverlayHeartbeat(
           `
             INSERT INTO overlay_presence (
               instance_id, overlay, owner_key, channel, install_id, started_at, last_seen,
-              issue_count, last_issue, last_issue_at, country, region, city, platform, browser, page_url
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              issue_count, last_issue, last_issue_at, country, region, city, platform, browser, page_url,
+              app_version, build_number
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(instance_id) DO UPDATE SET
               overlay = excluded.overlay,
               owner_key = excluded.owner_key,
@@ -1732,7 +1736,9 @@ async function handleOverlayHeartbeat(
               city = excluded.city,
               platform = excluded.platform,
               browser = excluded.browser,
-              page_url = COALESCE(excluded.page_url, overlay_presence.page_url)
+              page_url = COALESCE(excluded.page_url, overlay_presence.page_url),
+              app_version = COALESCE(excluded.app_version, overlay_presence.app_version),
+              build_number = COALESCE(excluded.build_number, overlay_presence.build_number)
           `,
         )
         .bind(
@@ -1752,6 +1758,8 @@ async function handleOverlayHeartbeat(
           place.platform,
           place.browser,
           normalizePageUrl(payload.url),
+          getOptionalString(payload.appVersion, null, 32),
+          getOptionalString(payload.buildNumber, null, 32),
         )
         .run();
     }
@@ -3500,6 +3508,8 @@ async function handleAnalyticsUsers(request: Request, env: Env): Promise<Respons
       'goal_animation',
       'muted',
       'page_url',
+      'app_version',
+      'build_number',
     ]
       .map(col)
       .join(', ');
@@ -3539,7 +3549,8 @@ async function handleAnalyticsUsers(request: Request, env: Env): Promise<Respons
       db.prepare(
         `
           SELECT instance_id, overlay, owner_key, channel, install_id, started_at, last_seen,
-            issue_count, last_issue, last_issue_at, country, region, city, platform, browser, page_url
+            issue_count, last_issue, last_issue_at, country, region, city, platform, browser, page_url,
+            app_version, build_number
           FROM overlay_presence
           ORDER BY last_seen DESC
           LIMIT ${USERS_LIMIT}
@@ -3560,6 +3571,8 @@ async function handleAnalyticsUsers(request: Request, env: Env): Promise<Respons
             platform: text(row.platform),
             path: text(row.pathname),
             url: text(row.page_url),
+            version: text(row.app_version),
+            build: text(row.build_number),
           }
         : null;
     const flag = (value: unknown) => (value === null || value === undefined ? null : getCount(value) === 1);
@@ -3603,6 +3616,8 @@ async function handleAnalyticsUsers(request: Request, env: Env): Promise<Respons
         issues: number;
         lastIssue: string | null;
         url: string | null;
+        version: string | null;
+        build: string | null;
       }>;
     };
     const users = new Map<string, UserRow>();
@@ -3658,6 +3673,8 @@ async function handleAnalyticsUsers(request: Request, env: Env): Promise<Respons
           network: user.overlay?.network ?? null,
           path: user.overlay?.path ?? null,
           url: text(row.page_url) ?? user.overlay?.url ?? null,
+          version: text(row.app_version) ?? user.overlay?.version ?? null,
+          build: text(row.build_number) ?? user.overlay?.build ?? null,
         };
       }
 
@@ -3669,6 +3686,8 @@ async function handleAnalyticsUsers(request: Request, env: Env): Promise<Respons
           issues: getCount(row.issue_count),
           lastIssue: text(row.last_issue),
           url: text(row.page_url),
+          version: text(row.app_version),
+          build: text(row.build_number),
         });
       }
     }
