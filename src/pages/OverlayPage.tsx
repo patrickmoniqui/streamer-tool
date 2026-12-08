@@ -49,6 +49,15 @@ export function OverlayPage() {
     () => (debugPenaltyAlignment && hasGame ? { key: Date.now(), alignment: debugPenaltyAlignment } : null),
     [debugPenaltyAlignment, hasGame],
   );
+  // `?debugGameStart=1` plays the "Game starting soon" animation once a game loads.
+  const wantsDebugGameStart = useMemo(
+    () => new URLSearchParams(window.location.search).get('debugGameStart') === '1',
+    [],
+  );
+  const debugGameStart = useMemo(
+    () => (wantsDebugGameStart && hasGame ? { key: Date.now() } : null),
+    [wantsDebugGameStart, hasGame],
+  );
   const debugGoalFlash = useMemo(
     () => (debugGoalAlignment && hasGame ? { key: Date.now(), alignment: debugGoalAlignment } : null),
     [debugGoalAlignment, hasGame],
@@ -118,6 +127,7 @@ export function OverlayPage() {
           debugGoalFlash={debugGoalFlash}
           debugPenalty={debugPenalty}
           replayClips={replayClips}
+          debugGameStart={debugGameStart}
           className="overlay-card"
         />
       )}

@@ -1,3 +1,4 @@
+import { GameStartFlash, useGameStartFlash } from './GameStartFlash';
 import { ReplayClipTakeover, useReplayClip, type ReplayClipOptions } from './ReplayClip';
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -57,6 +58,8 @@ interface ScoreboardCardProps {
     key: number;
     alignment: 'away' | 'home';
   } | null;
+  /** `?debugGameStart=1`: plays the "Game starting soon" animation once. */
+  debugGameStart?: { key: number } | null;
   /** `?debugPenalty=away|home`: shows a sample penalty card once. */
   /** Experimental (`?clips=1`): play goal highlight clips in the compact scorebug. */
   replayClips?: ReplayClipOptions | null;
@@ -237,6 +240,14 @@ function getCompactMetaText(game: NhlGame, detail: string): string {
   return detail;
 }
 
+/** Past puck time but the feed hasn't gone live yet (anthems, warmups, a short delay). */
+const STARTING_SOON_WINDOW_MS = 90 * 60_000;
+
+function isPastScheduledStart(game: NhlGame, now: number): boolean {
+  const startMs = new Date(game.startTimeUTC).getTime();
+  return Number.isFinite(startMs) && now >= startMs && now - startMs < STARTING_SOON_WINDOW_MS;
+}
+
 function useDisplayedStatusDetail(
   game: NhlGame | null,
   showClock: boolean,
@@ -322,6 +333,10 @@ function useDisplayedStatusDetail(
     });
   }
 
+  if (isPastScheduledStart(game, now)) {
+    return 'STARTING SOON';
+  }
+
   if (hasCountdownDetail) {
     return showPrimaryUpcomingDetail
       ? getStatusDetail(game, showClock, previousGame, {
@@ -361,10 +376,12 @@ export function ScoreboardCard({
   showCredit,
   debugGoalFlash = null,
   debugPenalty = null,
+  debugGameStart = null,
   replayClips = null,
   className,
   emptyLabel = 'No game scheduled',
 }: ScoreboardCardProps) {
+  const gameStartFlash = useGameStartFlash(game, debugGameStart);
   const showCreditReveal = useCreditReveal(showCredit);
   const goalFlash = useGoalFlash(game);
   const replayClip = useReplayClip(layout === 'compact' ? game : null, replayClips);
@@ -561,6 +578,7 @@ export function ScoreboardCard({
         />
       ) : null}
       {activePenalty ? <PenaltyAlert key={activePenalty.key} alert={activePenalty} /> : null}
+      {gameStartFlash && !activeGoalFlash ? <GameStartFlash key={gameStartFlash.key} flash={gameStartFlash} /> : null}
       <ScorebugCreditWatermark visible={showCreditReveal} />
     </div>
   );

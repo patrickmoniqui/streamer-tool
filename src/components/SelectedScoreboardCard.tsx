@@ -27,6 +27,7 @@ interface SelectedScoreboardCardProps {
     alignment: 'away' | 'home';
   } | null;
   replayClips?: ReplayClipOptions | null;
+  debugGameStart?: { key: number } | null;
   className?: string;
   emptyLabel?: string;
 }
@@ -46,6 +47,7 @@ export function SelectedScoreboardCard({
   debugGoalFlash = null,
   debugPenalty = null,
   replayClips = null,
+  debugGameStart = null,
   className,
   emptyLabel,
 }: SelectedScoreboardCardProps) {
@@ -104,6 +106,7 @@ export function SelectedScoreboardCard({
       debugGoalFlash={debugGoalFlash}
       debugPenalty={debugPenalty}
       replayClips={replayClips}
+      debugGameStart={debugGameStart}
       className={className}
       emptyLabel={emptyLabel}
     />

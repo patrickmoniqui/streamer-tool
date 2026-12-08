@@ -3679,3 +3679,203 @@ body.globe-transparent-shell {
     opacity: 1;
   }
 }
+
+/* "Game starting soon": plays once when the pregame countdown reaches zero (GameStartFlash.tsx). */
+.game-start-flash {
+  --game-start-duration: 10s;
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px clamp(12px, 3vw, 28px);
+  overflow: hidden;
+  pointer-events: none;
+  isolation: isolate;
+  background:
+    radial-gradient(ellipse at 50% 50%, rgba(80, 140, 255, 0.28), transparent 62%),
+    linear-gradient(90deg, #0a1018 0%, #111d2e 50%, #0a1018 100%);
+  animation: game-start-fade var(--game-start-duration) ease both;
+}
+
+.game-start-sweep {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, 0.16) 50%, transparent 70%);
+  transform: translateX(-100%);
+  animation: game-start-sweep 2.6s ease-in-out 0.6s 3 both;
+}
+
+.game-start-team {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  animation: game-start-team-away var(--game-start-duration) cubic-bezier(0.16, 0.72, 0.24, 1) both;
+}
+
+.game-start-team-home {
+  flex-direction: row-reverse;
+  animation-name: game-start-team-home;
+}
+
+.game-start-logo {
+  width: clamp(34px, 9vh, 64px);
+  height: clamp(34px, 9vh, 64px);
+  object-fit: contain;
+  filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.4));
+}
+
+.game-start-logo-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-family: "Barlow Condensed", "Arial Narrow", sans-serif;
+  font-weight: 800;
+}
+
+.game-start-abbrev {
+  color: #fff;
+  font-family: "Barlow Condensed", "Arial Narrow", sans-serif;
+  font-size: 1.5rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  line-height: 1;
+}
+
+.game-start-copy {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  min-width: 0;
+  text-align: center;
+  animation: game-start-copy var(--game-start-duration) ease both;
+}
+
+.game-start-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: rgba(255, 255, 255, 0.72);
+  font-family: "Barlow Condensed", "Arial Narrow", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 700;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+}
+
+.game-start-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ff4d4d;
+  box-shadow: 0 0 0 0 rgba(255, 77, 77, 0.6);
+  animation: game-start-pulse 1.2s ease-out infinite;
+}
+
+.game-start-title {
+  color: #fff;
+  font-family: "Barlow Condensed", "Arial Narrow", sans-serif;
+  font-size: clamp(1.3rem, 3.4vw, 2.4rem);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  line-height: 1;
+  text-transform: uppercase;
+  white-space: nowrap;
+  text-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+}
+
+/* The compact bar is short: one line, smaller logos, no team abbreviations. */
+.scoreboard-card[data-layout="compact"] .game-start-flash {
+  padding: 4px 14px;
+}
+
+.scoreboard-card[data-layout="compact"] .game-start-abbrev {
+  display: none;
+}
+
+.scoreboard-card[data-layout="compact"] .game-start-logo {
+  width: 50px;
+  height: 50px;
+}
+
+/* The stacked card is narrow and tall: both teams on top, the title under them. */
+.scoreboard-card:not([data-layout="compact"]) .game-start-flash {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-areas:
+    "away home"
+    "copy copy";
+  align-content: center;
+  justify-items: center;
+  row-gap: 14px;
+  padding: 16px;
+}
+
+.scoreboard-card:not([data-layout="compact"]) .game-start-team-away {
+  grid-area: away;
+}
+
+.scoreboard-card:not([data-layout="compact"]) .game-start-team-home {
+  grid-area: home;
+  flex-direction: row;
+}
+
+.scoreboard-card:not([data-layout="compact"]) .game-start-copy {
+  grid-area: copy;
+  gap: 6px;
+}
+
+.scoreboard-card:not([data-layout="compact"]) .game-start-title {
+  font-size: 2rem;
+  white-space: normal;
+}
+
+.scoreboard-card[data-layout="compact"] .game-start-title {
+  font-size: clamp(1.1rem, 2.4vw, 1.7rem);
+}
+
+@keyframes game-start-fade {
+  0% { opacity: 0; }
+  5%, 92% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@keyframes game-start-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+
+@keyframes game-start-team-away {
+  0%, 4% { opacity: 0; transform: translateX(-60px) scale(0.8); }
+  14%, 90% { opacity: 1; transform: translateX(0) scale(1); }
+  100% { opacity: 0; transform: translateX(-20px); }
+}
+
+@keyframes game-start-team-home {
+  0%, 4% { opacity: 0; transform: translateX(60px) scale(0.8); }
+  14%, 90% { opacity: 1; transform: translateX(0) scale(1); }
+  100% { opacity: 0; transform: translateX(20px); }
+}
+
+@keyframes game-start-copy {
+  0%, 8% { opacity: 0; transform: scale(0.9); }
+  18%, 90% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.03); }
+}
+
+@keyframes game-start-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(255, 77, 77, 0.6); }
+  100% { box-shadow: 0 0 0 8px rgba(255, 77, 77, 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-start-sweep,
+  .game-start-dot {
+    animation: none;
+  }
+}
