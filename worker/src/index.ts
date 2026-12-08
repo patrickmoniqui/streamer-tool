@@ -4428,6 +4428,11 @@ async function proxyRequest(request: Request, env: Env, ctx: ExecutionContext): 
     pathname = pathname.replace(/^\/nhl/, '');
   }
 
+  const pregameMatch = pathname.match(/^\/pregame\/(\d{6,12})$/);
+  if (pregameMatch) {
+    return handleNhlPregame(pregameMatch[1], ctx);
+  }
+
   const penaltiesMatch = pathname.match(/^\/penalties\/(\d{6,12})$/);
   if (penaltiesMatch) {
     return handleNhlPenalties(penaltiesMatch[1], ctx);
@@ -4625,6 +4630,122 @@ async function handleNhlPenalties(gameId: string, ctx: ExecutionContext): Promis
     })),
   );
   const body = JSON.stringify({ gameId: Number(gameId), penalties });
+  ctx.waitUntil(cache.put(cacheKey, new Response(body, { headers })));
+  headers.set('X-Proxy-Cache', 'MISS');
+  return new Response(body, { status: 200, headers });
+}
+
+const PREGAME_CACHE_SECONDS = 600;
+
+interface RightRailTeamStats {
+  ppPctg?: number;
+  pkPctg?: number;
+  faceoffWinningPctg?: number;
+  goalsForPerGamePlayed?: number;
+  goalsAgainstPerGamePlayed?: number;
+  ppPctgRank?: number;
+  pkPctgRank?: number;
+  goalsForPerGamePlayedRank?: number;
+  goalsAgainstPerGamePlayedRank?: number;
+}
+
+interface RightRailLast10 {
+  record?: string;
+  streakType?: string;
+  streak?: number;
+}
+
+interface LandingLeader {
+  name?: { default?: string };
+  lastName?: { default?: string };
+  value?: number;
+}
+
+/**
+ * Pregame matchup numbers for the "starting soon" carousel: last 10, streak, season
+ * series, special teams, goals for/against and the hottest skater over the last 5.
+ * Read from the NHL right-rail and landing feeds, cached 10 minutes per data center.
+ */
+async function handleNhlPregame(gameId: string, ctx: ExecutionContext): Promise<Response> {
+  const headers = buildPublicCorsHeaders();
+  headers.set('Content-Type', 'application/json; charset=utf-8');
+  headers.set('Cache-Control', `public, max-age=${PREGAME_CACHE_SECONDS}`);
+  const cache = caches.default;
+  const cacheKey = new Request(`${NHL_API_BASE}/gamecenter/${gameId}/right-rail?__pregame=1`, { method: 'GET' });
+  const cached = await cache.match(cacheKey);
+
+  if (cached) {
+    headers.set('X-Proxy-Cache', 'HIT');
+    return new Response(cached.body, { status: 200, headers });
+  }
+
+  const fetchFeed = async (feed: 'right-rail' | 'landing') => {
+    const upstream = await fetch(`${NHL_API_BASE}/gamecenter/${gameId}/${feed}`, {
+      headers: { Accept: 'application/json' },
+      cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': PREGAME_CACHE_SECONDS, '300-599': 0 } },
+    });
+    countRequest('upstream:nhl', getUpstreamOutcome(upstream.status));
+    if (!upstream.ok) throw new Error(`NHL ${feed} ${upstream.status}`);
+    return upstream.json();
+  };
+
+  let rail: {
+    seasonSeriesWins?: { awayTeamWins?: number; homeTeamWins?: number };
+    last10Record?: { awayTeam?: RightRailLast10; homeTeam?: RightRailLast10 };
+    teamSeasonStats?: { awayTeam?: RightRailTeamStats; homeTeam?: RightRailTeamStats };
+  };
+  let landing: {
+    awayTeam?: { abbrev?: string };
+    homeTeam?: { abbrev?: string };
+    matchup?: {
+      skaterComparison?: {
+        leaders?: Array<{ category?: string; awayLeader?: LandingLeader; homeLeader?: LandingLeader }>;
+      };
+    };
+  } | null;
+
+  try {
+    const [railResult, landingResult] = await Promise.allSettled([fetchFeed('right-rail'), fetchFeed('landing')]);
+    if (railResult.status === 'rejected') throw railResult.reason;
+    rail = railResult.value;
+    landing = landingResult.status === 'fulfilled' ? landingResult.value : null;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : 'network error';
+    return new Response(JSON.stringify({ error: 'NHL data temporarily unavailable', detail }), { status: 503, headers });
+  }
+
+  const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+  const pointsLeader = landing?.matchup?.skaterComparison?.leaders?.find((leader) => leader.category === 'points');
+  const leader = (person: LandingLeader | undefined) => {
+    const name = person?.lastName?.default ?? person?.name?.default;
+    return name && num(person?.value) !== null ? { name, points: person!.value! } : null;
+  };
+  const team = (side: 'awayTeam' | 'homeTeam', person: LandingLeader | undefined) => {
+    const stats = rail.teamSeasonStats?.[side];
+    const last10 = rail.last10Record?.[side];
+    return {
+      last10: last10?.record ?? null,
+      streak: last10?.streakType && num(last10.streak) ? `${last10.streakType}${last10.streak}` : null,
+      ppPct: num(stats?.ppPctg),
+      ppRank: num(stats?.ppPctgRank),
+      pkPct: num(stats?.pkPctg),
+      pkRank: num(stats?.pkPctgRank),
+      goalsFor: num(stats?.goalsForPerGamePlayed),
+      goalsForRank: num(stats?.goalsForPerGamePlayedRank),
+      goalsAgainst: num(stats?.goalsAgainstPerGamePlayed),
+      goalsAgainstRank: num(stats?.goalsAgainstPerGamePlayedRank),
+      hot: leader(person),
+    };
+  };
+  const body = JSON.stringify({
+    gameId: Number(gameId),
+    series: {
+      awayWins: num(rail.seasonSeriesWins?.awayTeamWins) ?? 0,
+      homeWins: num(rail.seasonSeriesWins?.homeTeamWins) ?? 0,
+    },
+    away: team('awayTeam', pointsLeader?.awayLeader),
+    home: team('homeTeam', pointsLeader?.homeLeader),
+  });
   ctx.waitUntil(cache.put(cacheKey, new Response(body, { headers })));
   headers.set('X-Proxy-Cache', 'MISS');
   return new Response(body, { status: 200, headers });
