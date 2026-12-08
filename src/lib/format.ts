@@ -140,7 +140,9 @@ export function getUpcomingCountdownDetail(
   const minutes = Math.floor((totalSeconds % 3_600) / 60);
   const seconds = totalSeconds % 60;
 
-  return t.countdown(`${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`);
+  // No padded leading unit: "In 1:05:09", "In 32:24", "In 0:45".
+  const ss = String(seconds).padStart(2, '0');
+  return t.countdown(hours > 0 ? `${hours}:${String(minutes).padStart(2, '0')}:${ss}` : `${minutes}:${ss}`);
 }
 
 export function getStatusBadge(game: NhlGame): string {
