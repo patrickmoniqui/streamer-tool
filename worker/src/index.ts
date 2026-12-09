@@ -4449,7 +4449,7 @@ async function proxyRequest(request: Request, env: Env, ctx: ExecutionContext): 
 
   const pregameMatch = pathname.match(/^\/pregame\/(\d{6,12})$/);
   if (pregameMatch) {
-    return handleNhlPregame(pregameMatch[1], ctx);
+    return handleNhlPregame(pregameMatch[1], env, ctx);
   }
 
   const penaltiesMatch = pathname.match(/^\/penalties\/(\d{6,12})$/);
@@ -4708,7 +4708,51 @@ interface LandingSeasonSkater {
  * series, special teams, goals for/against and the hottest skater over the last 5.
  * Read from the NHL right-rail and landing feeds, cached 10 minutes per data center.
  */
-async function handleNhlPregame(gameId: string, ctx: ExecutionContext): Promise<Response> {
+let pregameTableReady = false;
+
+/**
+ * The last good pregame body per game, shared by every data center. The NHL rate-limits
+ * its game feeds from busy Cloudflare locations at puck time; one good answer anywhere
+ * then serves them all. One row per game: a lookup reads one row.
+ */
+async function readSharedPregame(db: D1Database | null, gameId: number): Promise<{ body: string; updatedAt: number } | null> {
+  if (!db) return null;
+  try {
+    if (!pregameTableReady) {
+      await db
+        .prepare('CREATE TABLE IF NOT EXISTS pregame_cache (game_id INTEGER PRIMARY KEY, body TEXT NOT NULL, updated_at INTEGER NOT NULL)')
+        .run();
+      pregameTableReady = true;
+    }
+    const row = await db
+      .prepare('SELECT body, updated_at FROM pregame_cache WHERE game_id = ?')
+      .bind(gameId)
+      .first<{ body: string; updated_at: number }>();
+    return row ? { body: row.body, updatedAt: Number(row.updated_at) } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeSharedPregame(db: D1Database | null, gameId: number, body: string, now: number): Promise<void> {
+  if (!db) return;
+  try {
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO pregame_cache (game_id, body, updated_at) VALUES (?, ?, ?)
+           ON CONFLICT(game_id) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at`,
+        )
+        .bind(gameId, body, now),
+      // Games from more than two days ago are done with.
+      db.prepare('DELETE FROM pregame_cache WHERE updated_at < ?').bind(now - 2 * 86_400_000),
+    ]);
+  } catch {
+    // The per-location cache still has it.
+  }
+}
+
+async function handleNhlPregame(gameId: string, env: Env, ctx: ExecutionContext): Promise<Response> {
   const headers = buildPublicCorsHeaders();
   headers.set('Content-Type', 'application/json; charset=utf-8');
   headers.set('Cache-Control', `public, max-age=${PREGAME_CACHE_SECONDS}`);
@@ -4720,6 +4764,15 @@ async function handleNhlPregame(gameId: string, ctx: ExecutionContext): Promise<
   if (cached) {
     headers.set('X-Proxy-Cache', 'HIT');
     return new Response(cached.body, { status: 200, headers });
+  }
+
+  // A fresh copy from another data center saves asking the NHL again.
+  const db = getAnalyticsDb(env);
+  const shared = await readSharedPregame(db, Number(gameId));
+  if (shared && Date.now() - shared.updatedAt < PREGAME_CACHE_SECONDS * 1000) {
+    ctx.waitUntil(cache.put(cacheKey, new Response(shared.body, { headers })));
+    headers.set('X-Proxy-Cache', 'SHARED');
+    return new Response(shared.body, { status: 200, headers });
   }
 
   const fetchFeed = async (feed: 'right-rail' | 'landing') => {
@@ -4764,6 +4817,11 @@ async function handleNhlPregame(gameId: string, ctx: ExecutionContext): Promise<
       headers.set('X-Proxy-Cache', 'STALE');
       headers.set('Cache-Control', 'public, max-age=60');
       return new Response(stale.body, { status: 200, headers });
+    }
+    if (shared) {
+      headers.set('X-Proxy-Cache', 'SHARED-STALE');
+      headers.set('Cache-Control', 'public, max-age=60');
+      return new Response(shared.body, { status: 200, headers });
     }
     const detail = error instanceof Error ? error.message : 'network error';
     headers.set('Cache-Control', 'no-store');
@@ -4862,6 +4920,7 @@ async function handleNhlPregame(gameId: string, ctx: ExecutionContext): Promise<
     Promise.all([
       cache.put(cacheKey, new Response(body, { headers })),
       cache.put(staleKey, new Response(body, { headers: staleHeaders })),
+      writeSharedPregame(db, Number(gameId), body, Date.now()),
     ]),
   );
   headers.set('X-Proxy-Cache', 'MISS');
