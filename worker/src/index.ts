@@ -2489,8 +2489,11 @@ async function findAlertProblems(db: D1Database, now: number): Promise<AlertFind
       ].filter(Boolean);
       findings.push({
         key: `upstream:${source}`,
-        title: `${source.toUpperCase()} API failing`,
-        detail: `${refused} of ${counts.requests} calls failed in the last ${minutes} min (${parts.join(', ')}). Overlays are showing cached scores or none.`,
+        title: source === 'nhl-gamecenter' ? 'NHL game details failing' : `${source.toUpperCase()} API failing`,
+        detail:
+          source === 'nhl-gamecenter'
+            ? `${refused} of ${counts.requests} calls failed in the last ${minutes} min (${parts.join(', ')}). Pregame stats and penalty cards may be missing; scores are not affected.`
+            : `${refused} of ${counts.requests} calls failed in the last ${minutes} min (${parts.join(', ')}). Overlays are showing cached scores or none.`,
         holdOnly: share < ALERT_THRESHOLDS.upstream.share,
       });
     }
@@ -4479,14 +4482,28 @@ async function proxyRequest(request: Request, env: Env, ctx: ExecutionContext): 
   }
 
   // The NHL API rate-limits shared Worker egress (Cloudflare error 1015).
-  // While cooling down, or when upstream fails, serve the last good copy.
+  // While cooling down, or when upstream fails, serve a recent copy another data
+  // center fetched (shared through D1), else this location's last good copy.
   const serveStale = async (): Promise<Response | null> => {
+    const shared = await readSharedUpstream(getAnalyticsDb(env), upstreamUrl);
+    if (shared && Date.now() - shared.fetchedAt < SHARED_UPSTREAM_FRESH_MS) {
+      const headers = mergeProxyHeaders(new Response(), pathname);
+      headers.set('Content-Type', 'application/json; charset=utf-8');
+      headers.set('X-Proxy-Cache', 'SHARED');
+      headers.set('Cache-Control', `public, max-age=${SHARED_UPSTREAM_REUSE_SECONDS}`);
+      // Reuse it here for a few seconds instead of reading D1 on every request.
+      ctx.waitUntil(cache.put(cacheKey, new Response(shared.body, { status: 200, headers: new Headers(headers) })));
+      return new Response(shared.body, { status: 200, headers });
+    }
     const stale = await cache.match(staleKey);
     if (!stale) return null;
+    const body = await stale.arrayBuffer();
     const headers = mergeProxyHeaders(stale, pathname);
     headers.set('X-Upstream-Stale', '1');
     headers.set('X-Proxy-Cache', 'STALE');
-    return new Response(stale.body, { status: 200, headers });
+    headers.set('Cache-Control', `public, max-age=${SHARED_UPSTREAM_REUSE_SECONDS}`);
+    ctx.waitUntil(cache.put(cacheKey, new Response(body, { status: 200, headers: new Headers(headers) })));
+    return new Response(body, { status: 200, headers });
   };
 
   if (await cache.match(cooldownKey)) {
@@ -4554,8 +4571,60 @@ async function proxyRequest(request: Request, env: Env, ctx: ExecutionContext): 
     // A good answer ends the backoff.
     cache.delete(strikesKey),
   ]);
+  ctx.waitUntil(writeSharedUpstream(getAnalyticsDb(env), upstreamUrl, body, Date.now()));
 
   return proxiedResponse;
+}
+
+// Score/schedule answers shared between data centers: the NHL refuses some Cloudflare
+// locations (429) at game time while others get through.
+const SHARED_UPSTREAM_FRESH_MS = 90_000;
+const SHARED_UPSTREAM_REUSE_SECONDS = 10;
+// At most one D1 write per URL this often, whatever the number of locations.
+const SHARED_UPSTREAM_WRITE_EVERY_MS = 30_000;
+let sharedUpstreamReady = false;
+// Per isolate: skip the D1 call entirely when this isolate wrote the URL recently.
+const sharedUpstreamLastWrite = new Map<string, number>();
+
+async function ensureSharedUpstream(db: D1Database): Promise<void> {
+  if (sharedUpstreamReady) return;
+  await db
+    .prepare('CREATE TABLE IF NOT EXISTS upstream_share (url TEXT PRIMARY KEY, body TEXT NOT NULL, fetched_at INTEGER NOT NULL)')
+    .run();
+  sharedUpstreamReady = true;
+}
+
+async function readSharedUpstream(db: D1Database | null, url: string): Promise<{ body: string; fetchedAt: number } | null> {
+  if (!db) return null;
+  try {
+    await ensureSharedUpstream(db);
+    const row = await db
+      .prepare('SELECT body, fetched_at FROM upstream_share WHERE url = ?')
+      .bind(url)
+      .first<{ body: string; fetched_at: number }>();
+    return row ? { body: row.body, fetchedAt: Number(row.fetched_at) } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeSharedUpstream(db: D1Database | null, url: string, body: ArrayBuffer, now: number): Promise<void> {
+  if (!db) return;
+  if (now - (sharedUpstreamLastWrite.get(url) ?? 0) < SHARED_UPSTREAM_WRITE_EVERY_MS) return;
+  sharedUpstreamLastWrite.set(url, now);
+  try {
+    await ensureSharedUpstream(db);
+    await db
+      .prepare(
+        `INSERT INTO upstream_share (url, body, fetched_at) VALUES (?, ?, ?)
+         ON CONFLICT(url) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at
+         WHERE upstream_share.fetched_at < excluded.fetched_at - ?`,
+      )
+      .bind(url, new TextDecoder().decode(body), now, SHARED_UPSTREAM_WRITE_EVERY_MS)
+      .run();
+  } catch {
+    // This location's own cache still has it.
+  }
 }
 
 const PENALTIES_CACHE_SECONDS = 15;
@@ -4620,7 +4689,7 @@ async function handleNhlPenalties(gameId: string, ctx: ExecutionContext): Promis
         cacheTtlByStatus: { '200-299': PENALTIES_CACHE_SECONDS, '300-599': 0 },
       },
     });
-    countRequest('upstream:nhl', getUpstreamOutcome(upstream.status));
+    countRequest('upstream:nhl-gamecenter', getUpstreamOutcome(upstream.status));
     if (!upstream.ok) {
       return new Response(JSON.stringify({ error: 'NHL data temporarily unavailable', upstreamStatus: upstream.status }), {
         status: upstream.status === 404 ? 404 : 503,
@@ -4629,7 +4698,7 @@ async function handleNhlPenalties(gameId: string, ctx: ExecutionContext): Promis
     }
     landing = await upstream.json();
   } catch (error) {
-    countRequest('upstream:nhl', 'network');
+    countRequest('upstream:nhl-gamecenter', 'network');
     const detail = error instanceof Error ? error.message : 'network error';
     return new Response(JSON.stringify({ error: 'NHL data temporarily unavailable', detail }), { status: 503, headers });
   }
@@ -4775,12 +4844,23 @@ async function handleNhlPregame(gameId: string, env: Env, ctx: ExecutionContext)
     return new Response(shared.body, { status: 200, headers });
   }
 
+  // After a refusal, don't ask the NHL again from here for a minute: overlays retry,
+  // and each retry would be another 429 that makes the rate limit worse.
+  const cooldownKey = new Request(`${NHL_API_BASE}/gamecenter/${gameId}/right-rail?__pregame=cooldown`, { method: 'GET' });
+  const coolingDown = Boolean(await cache.match(cooldownKey));
+
   const fetchFeed = async (feed: 'right-rail' | 'landing') => {
+    if (coolingDown) throw new Error('NHL cooling down');
     const upstream = await fetch(`${NHL_API_BASE}/gamecenter/${gameId}/${feed}`, {
       headers: { Accept: 'application/json' },
       cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': PREGAME_CACHE_SECONDS, '300-599': 0 } },
     });
-    countRequest('upstream:nhl', getUpstreamOutcome(upstream.status));
+    countRequest('upstream:nhl-gamecenter', getUpstreamOutcome(upstream.status));
+    if (upstream.status === 429 || upstream.status >= 500) {
+      ctx.waitUntil(
+        cache.put(cooldownKey, new Response('1', { headers: { 'Cache-Control': 'public, max-age=60' } })),
+      );
+    }
     if (!upstream.ok) throw new Error(`NHL ${feed} ${upstream.status}`);
     return upstream.json();
   };

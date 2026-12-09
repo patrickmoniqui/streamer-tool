@@ -48,7 +48,18 @@ export interface PregameTeamStats {
   goalsForRank: number | null;
   goalsAgainst: number | null;
   goalsAgainstRank: number | null;
-  hot: { name: string; points: number } | null;
+  /** Most points over the last 5 games. */
+  hot: (PregamePlayer & { points: number }) | null;
+  /** Most points this season. */
+  topScorer?: (PregamePlayer & { goals: number; assists: number; points: number }) | null;
+  /** The goalie with the most games played (the feed doesn't name tonight's starter). */
+  goalie?: (PregamePlayer & { record: string | null; gaa: number | null; savePct: number | null }) | null;
+}
+
+export interface PregamePlayer {
+  name: string;
+  number?: number | null;
+  headshot?: string | null;
 }
 
 export interface PregameStats {

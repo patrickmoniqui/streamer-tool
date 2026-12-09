@@ -4019,3 +4019,51 @@ body.globe-transparent-shell {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: none; }
 }
+
+/* Player slides: round headshot with a small team logo badge. */
+.pregame-photo {
+  position: relative;
+  flex: 0 0 auto;
+  width: 54px;
+  height: 54px;
+}
+
+.pregame-photo > img:first-child {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  object-position: center top;
+  background: rgba(255, 255, 255, 0.1);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.22), 0 6px 14px rgba(0, 0, 0, 0.4);
+}
+
+.pregame-photo-badge {
+  position: absolute;
+  right: -4px;
+  bottom: -2px;
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.6));
+}
+
+.pregame-side-home .pregame-photo-badge {
+  right: auto;
+  left: -4px;
+}
+
+.scoreboard-card[data-layout="compact"] .pregame-photo {
+  width: 50px;
+  height: 50px;
+}
+
+.scoreboard-card:not([data-layout="compact"]) .pregame-photo {
+  width: 72px;
+  height: 72px;
+}
+
+.scoreboard-card:not([data-layout="compact"]) .pregame-photo-badge {
+  width: 28px;
+  height: 28px;
+}

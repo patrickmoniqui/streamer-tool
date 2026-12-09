@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { formatDecimal, formatPercent, t } from '../lib/i18n';
-import type { PregameStats, PregameTeamStats } from '../lib/pregame';
+import { formatDecimal, formatPercent, formatSavePct, t } from '../lib/i18n';
+import type { PregamePlayer, PregameStats, PregameTeamStats } from '../lib/pregame';
 import type { NhlGame, TeamRecord } from '../lib/types';
 
 /** Each matchup stat stays up this long. */
@@ -13,6 +13,9 @@ interface Slide {
   home: string;
   awayNote?: string | null;
   homeNote?: string | null;
+  /** Player slides: headshots in place of the team logos. */
+  awayPhoto?: string | null;
+  homePhoto?: string | null;
 }
 
 const pct = (value: number | null) => (value === null ? null : formatPercent(value));
@@ -34,6 +37,30 @@ function slide(
   return away && home ? { key, label, away, home, awayNote, homeNote } : null;
 }
 
+/** One player per team, with headshot: name big, numbers underneath. */
+function playerSlide<P extends PregamePlayer>(
+  key: string,
+  label: string,
+  pick: (team: PregameTeamStats) => P | null | undefined,
+  describe: (player: P) => string,
+  stats: PregameStats,
+): Slide | null {
+  const away = pick(stats.away);
+  const home = pick(stats.home);
+  if (!away || !home) return null;
+  const note = (player: P) => [player.number ? `#${player.number}` : null, describe(player)].filter(Boolean).join(' · ');
+  return {
+    key,
+    label,
+    away: away.name,
+    home: home.name,
+    awayNote: note(away),
+    homeNote: note(home),
+    awayPhoto: away.headshot ?? null,
+    homePhoto: home.headshot ?? null,
+  };
+}
+
 export function buildPregameSlides(stats: PregameStats): Slide[] {
   const { awayWins, homeWins } = stats.series;
   return [
@@ -45,15 +72,41 @@ export function buildPregameSlides(stats: PregameStats): Slide[] {
     slide('pk', t.pk, (team) => [pct(team.pkPct), rank(team.pkRank)], stats),
     slide('gf', t.goalsForPerGame, (team) => [perGame(team.goalsFor), rank(team.goalsForRank)], stats),
     slide('ga', t.goalsAgainstPerGame, (team) => [perGame(team.goalsAgainst), rank(team.goalsAgainstRank)], stats),
-    slide('hot', t.hotLast5, (team) => [team.hot?.name ?? null, team.hot ? t.points(team.hot.points) : null], stats),
+    playerSlide('hot', t.hotLast5, (team) => team.hot, (player) => t.points(player.points), stats),
+    playerSlide('scorer', t.topScorer, (team) => team.topScorer, (player) => t.goalsPoints(player.goals, player.points), stats),
+    playerSlide(
+      'goalie',
+      t.goalie,
+      (team) => team.goalie,
+      (player) => [player.record, player.savePct !== null ? formatSavePct(player.savePct) : null].filter(Boolean).join(' · '),
+      stats,
+    ),
   ].filter((item): item is Slide => item !== null);
 }
 
-function Side({ team, value, note, side }: { team: TeamRecord; value: string; note?: string | null; side: 'away' | 'home' }) {
+function Side({
+  team,
+  value,
+  note,
+  side,
+  photo,
+}: {
+  team: TeamRecord;
+  value: string;
+  note?: string | null;
+  side: 'away' | 'home';
+  photo?: string | null;
+}) {
   const logo = team.logo ?? team.darkLogo;
+  const [photoFailed, setPhotoFailed] = useState(false);
   return (
     <span className={`pregame-side pregame-side-${side}`}>
-      {logo ? (
+      {photo && !photoFailed ? (
+        <span className="pregame-photo">
+          <img src={photo} alt="" onError={() => setPhotoFailed(true)} />
+          {logo ? <img src={logo} alt={team.abbrev} className="pregame-photo-badge" /> : null}
+        </span>
+      ) : logo ? (
         <img src={logo} alt={team.abbrev} className="game-start-logo" />
       ) : (
         <span className="game-start-logo game-start-logo-fallback">{team.abbrev}</span>
@@ -83,7 +136,7 @@ export function PregameCarousel({ game, stats }: { game: NhlGame; stats: Pregame
   return (
     <div className="game-start-flash pregame-carousel" role="status" aria-live="polite">
       <div key={current.key} className="pregame-slide">
-        <Side team={game.awayTeam} value={current.away} note={current.awayNote} side="away" />
+        <Side team={game.awayTeam} value={current.away} note={current.awayNote} side="away" photo={current.awayPhoto} />
         <span className="game-start-copy pregame-copy">
           <span className="game-start-kicker">
             <span className="game-start-dot" aria-hidden="true" />
@@ -91,7 +144,7 @@ export function PregameCarousel({ game, stats }: { game: NhlGame; stats: Pregame
           </span>
           <span className="pregame-label">{current.label}</span>
         </span>
-        <Side team={game.homeTeam} value={current.home} note={current.homeNote} side="home" />
+        <Side team={game.homeTeam} value={current.home} note={current.homeNote} side="home" photo={current.homePhoto} />
       </div>
     </div>
   );

@@ -102,7 +102,10 @@ const en = {
   pk: 'Penalty kill',
   goalsForPerGame: 'Goals for / game',
   goalsAgainstPerGame: 'Goals against / game',
-  hotLast5: 'Points · last 5 games',
+  hotLast5: 'Hot · last 5 games',
+  topScorer: 'Top scorer · season',
+  goalie: 'Goalie · season',
+  goalsPoints: (goals: number, points: number) => `${goals} G · ${points} PTS`,
   points: (n: number) => `${n} PTS`,
   leagueRank: (n: number) => `#${n} NHL`,
 };
@@ -185,7 +188,10 @@ const fr: Strings = {
   pk: 'Désavantage numérique',
   goalsForPerGame: 'Buts pour / match',
   goalsAgainstPerGame: 'Buts contre / match',
-  hotLast5: 'Points · 5 derniers matchs',
+  hotLast5: 'En feu · 5 derniers matchs',
+  topScorer: 'Meilleur pointeur · saison',
+  goalie: 'Gardien · saison',
+  goalsPoints: (goals: number, points: number) => `${goals} B · ${points} PTS`,
   points: (n: number) => `${n} PTS`,
   leagueRank: (n: number) => `${n === 1 ? '1er' : `${n}e`} LNH`,
 };
@@ -247,6 +253,11 @@ export function penaltyName(descKey: string | null): string | null {
 /** "28.6%" / "28,6 %" */
 export function formatPercent(value: number): string {
   return new Intl.NumberFormat(LOCALE, { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value);
+}
+
+/** Hockey save percentage without the leading zero: ".912" / ",912" */
+export function formatSavePct(value: number): string {
+  return formatDecimal(value, 3).replace(/^0(?=[.,])/, '');
 }
 
 /** "3.45" / "3,45" */
