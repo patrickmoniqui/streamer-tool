@@ -1,19 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef } from 'react';
 import { t } from '../lib/i18n';
 import { formatSeconds, getPowerPlayLength, type SituationInfo } from '../lib/gameExtras';
 
 /**
- * Counts the power-play clock down between polls, like the game clock on TV.
- * The feed updates every ~20s; in between it ticks locally while play runs.
+ * The power-play time left, as the feed reports it. It moves with the game clock,
+ * which also only changes when the feed updates (~20 s): ticking it locally made it
+ * run on through whistles the main clock had already stopped for.
  */
 function useSituationClock(
   info: SituationInfo,
-  clockRunning: boolean,
+  _clockRunning: boolean,
 ): { seconds: number; progress: number } | null {
   const reported = info.secondsRemaining;
   const situationKey = `${info.kind}-${info.alignment}`;
-  const [base, setBase] = useState(() => ({ seconds: reported, at: Date.now() }));
-  const [now, setNow] = useState(() => Date.now());
   // Longest time left seen in this situation sets the bar length (2, 4 or 5 min).
   const peakRef = useRef<{ key: string; seconds: number }>({ key: situationKey, seconds: reported ?? 0 });
 
@@ -23,20 +22,8 @@ function useSituationClock(
     peakRef.current.seconds = reported;
   }
 
-  useEffect(() => {
-    setBase({ seconds: reported, at: Date.now() });
-    setNow(Date.now());
-  }, [reported]);
-
-  useEffect(() => {
-    if (reported === null || !clockRunning) return;
-    const intervalId = window.setInterval(() => setNow(Date.now()), 1_000);
-    return () => window.clearInterval(intervalId);
-  }, [reported, clockRunning]);
-
-  if (base.seconds === null || reported === null) return null;
-  const elapsed = clockRunning ? Math.floor((now - base.at) / 1_000) : 0;
-  const seconds = Math.max(0, base.seconds - elapsed);
+  if (reported === null) return null;
+  const seconds = Math.max(0, reported);
   const length = getPowerPlayLength(peakRef.current.seconds);
   return { seconds, progress: Math.min(1, seconds / length) };
 }

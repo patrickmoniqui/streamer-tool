@@ -711,7 +711,9 @@ const STALE_FALLBACK_SECONDS = 3600;
 // After the NHL refuses a call (429/5xx) the Worker stops asking for a while,
 // doubling the pause on each refusal in a row: 20 s, 40 s, 80 s ... up to 5 min.
 const UPSTREAM_COOLDOWN_SECONDS = 20;
-const UPSTREAM_COOLDOWN_MAX_SECONDS = 300;
+// Short cap: the NHL refuses Cloudflare's shared addresses in waves, and a long
+// backoff kept overlays frozen for minutes after it let requests through again.
+const UPSTREAM_COOLDOWN_MAX_SECONDS = 60;
 const UPSTREAM_STRIKE_MEMORY_SECONDS = 15 * 60;
 
 /** Today's date (YYYY-MM-DD) in Eastern time, the NHL's day. */
@@ -4510,9 +4512,15 @@ async function proxyRequest(request: Request, env: Env, ctx: ExecutionContext): 
     return (await serveStale()) ?? upstreamUnavailable(pathname);
   }
 
+  // "/score/now" answers with a redirect to "/score/<date>": two NHL requests per call.
+  // Remember where it points for a few minutes and ask for the dated URL directly.
+  const redirectKey = new Request(`${upstreamUrl}${url.search ? '&' : '?'}__redirect=1`, { method: 'GET' });
+  const rememberedTarget = /\/now$/.test(pathname) ? await (await cache.match(redirectKey))?.text() : undefined;
+  const fetchUrl = rememberedTarget?.startsWith(`${NHL_API_BASE}/`) ? rememberedTarget : upstreamUrl;
+
   let upstreamResponse: Response;
   try {
-    upstreamResponse = await fetch(upstreamUrl, {
+    upstreamResponse = await fetch(fetchUrl, {
       headers: {
         Accept: 'application/json',
       },
@@ -4522,6 +4530,17 @@ async function proxyRequest(request: Request, env: Env, ctx: ExecutionContext): 
       },
     });
     countRequest('upstream:nhl', getUpstreamOutcome(upstreamResponse.status));
+    if (
+      upstreamResponse.ok &&
+      fetchUrl === upstreamUrl &&
+      upstreamResponse.url &&
+      upstreamResponse.url !== upstreamUrl &&
+      upstreamResponse.url.startsWith(`${NHL_API_BASE}/`)
+    ) {
+      ctx.waitUntil(
+        cache.put(redirectKey, new Response(upstreamResponse.url, { headers: { 'Cache-Control': 'public, max-age=300' } })),
+      );
+    }
   } catch {
     upstreamResponse = new Response(null, { status: 502 });
     countRequest('upstream:nhl', 'network');

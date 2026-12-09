@@ -84,6 +84,17 @@ export function buildPregameSlides(stats: PregameStats): Slide[] {
   ].filter((item): item is Slide => item !== null);
 }
 
+/** "Top scorer · season": the qualifier goes on its own smaller line. */
+function PregameLabel({ label }: { label: string }) {
+  const [main, ...rest] = label.split(' · ');
+  return (
+    <span className="pregame-label">
+      {main}
+      {rest.length ? <span className="pregame-label-sub">{rest.join(' · ')}</span> : null}
+    </span>
+  );
+}
+
 function Side({
   team,
   value,
@@ -135,14 +146,17 @@ export function PregameCarousel({ game, stats }: { game: NhlGame; stats: Pregame
 
   return (
     <div className="game-start-flash pregame-carousel" role="status" aria-live="polite">
-      <div key={current.key} className="pregame-slide">
+      <div
+        key={current.key}
+        className={`pregame-slide${current.awayPhoto || current.homePhoto ? ' pregame-slide-player' : ''}`}
+      >
         <Side team={game.awayTeam} value={current.away} note={current.awayNote} side="away" photo={current.awayPhoto} />
         <span className="game-start-copy pregame-copy">
           <span className="game-start-kicker">
             <span className="game-start-dot" aria-hidden="true" />
             {t.startingSoon}
           </span>
-          <span className="pregame-label">{current.label}</span>
+          <PregameLabel label={current.label} />
         </span>
         <Side team={game.homeTeam} value={current.home} note={current.homeNote} side="home" photo={current.homePhoto} />
       </div>

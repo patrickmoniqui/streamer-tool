@@ -4067,3 +4067,44 @@ body.globe-transparent-shell {
   width: 28px;
   height: 28px;
 }
+
+/* "Top scorer" big, "season" small underneath. */
+.pregame-label-sub {
+  display: block;
+  margin-top: 2px;
+  color: rgba(255, 255, 255, 0.6);
+  font-size: 0.62em;
+  letter-spacing: 0.16em;
+}
+
+.pregame-note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Compact player slides: names and stat lines are longer than team numbers. */
+.scoreboard-card[data-layout="compact"] .pregame-slide-player {
+  gap: 8px;
+}
+
+.scoreboard-card[data-layout="compact"] .pregame-slide-player .pregame-side {
+  flex: 1 1 0;
+  gap: 8px;
+}
+
+.scoreboard-card[data-layout="compact"] .pregame-slide-player .pregame-copy {
+  flex: 0 0 auto;
+}
+
+.scoreboard-card[data-layout="compact"] .pregame-slide-player .pregame-value {
+  font-size: 1.2rem;
+}
+
+.scoreboard-card[data-layout="compact"] .pregame-slide-player .pregame-note {
+  font-size: 0.7rem;
+  letter-spacing: 0.05em;
+}
+
+.scoreboard-card[data-layout="compact"] .pregame-slide-player .pregame-label {
+  font-size: 0.95rem;
+}
