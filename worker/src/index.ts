@@ -4678,9 +4678,29 @@ interface RightRailLast10 {
 }
 
 interface LandingLeader {
+  playerId?: number;
   name?: { default?: string };
   lastName?: { default?: string };
+  sweaterNumber?: number;
+  headshot?: string;
   value?: number;
+}
+
+interface LandingGoalieLeader extends LandingLeader {
+  gamesPlayed?: number;
+  record?: string;
+  gaa?: number;
+  savePctg?: number;
+}
+
+interface LandingSeasonSkater {
+  playerId?: number;
+  teamId?: number;
+  sweaterNumber?: number;
+  name?: { default?: string };
+  goals?: number;
+  assists?: number;
+  points?: number;
 }
 
 /**
@@ -4693,8 +4713,8 @@ async function handleNhlPregame(gameId: string, ctx: ExecutionContext): Promise<
   headers.set('Content-Type', 'application/json; charset=utf-8');
   headers.set('Cache-Control', `public, max-age=${PREGAME_CACHE_SECONDS}`);
   const cache = caches.default;
-  const cacheKey = new Request(`${NHL_API_BASE}/gamecenter/${gameId}/right-rail?__pregame=1`, { method: 'GET' });
-  const staleKey = new Request(`${NHL_API_BASE}/gamecenter/${gameId}/right-rail?__pregame=stale`, { method: 'GET' });
+  const cacheKey = new Request(`${NHL_API_BASE}/gamecenter/${gameId}/right-rail?__pregame=2`, { method: 'GET' });
+  const staleKey = new Request(`${NHL_API_BASE}/gamecenter/${gameId}/right-rail?__pregame=stale2`, { method: 'GET' });
   const cached = await cache.match(cacheKey);
 
   if (cached) {
@@ -4718,12 +4738,18 @@ async function handleNhlPregame(gameId: string, ctx: ExecutionContext): Promise<
     teamSeasonStats?: { awayTeam?: RightRailTeamStats; homeTeam?: RightRailTeamStats };
   };
   let landing: {
-    awayTeam?: { abbrev?: string };
-    homeTeam?: { abbrev?: string };
+    season?: number;
+    awayTeam?: { id?: number; abbrev?: string };
+    homeTeam?: { id?: number; abbrev?: string };
     matchup?: {
       skaterComparison?: {
         leaders?: Array<{ category?: string; awayLeader?: LandingLeader; homeLeader?: LandingLeader }>;
       };
+      goalieComparison?: {
+        awayTeam?: { leaders?: LandingGoalieLeader[] };
+        homeTeam?: { leaders?: LandingGoalieLeader[] };
+      };
+      skaterSeasonStats?: { skaters?: LandingSeasonSkater[] };
     };
   } | null;
 
@@ -4746,14 +4772,68 @@ async function handleNhlPregame(gameId: string, ctx: ExecutionContext): Promise<
 
   const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
   const pointsLeader = landing?.matchup?.skaterComparison?.leaders?.find((leader) => leader.category === 'points');
+  // "J. Eichel" -> "Eichel"; the feed's lastName when it has one.
+  const lastName = (person: { lastName?: { default?: string }; name?: { default?: string } } | undefined) =>
+    person?.lastName?.default ?? person?.name?.default?.replace(/^[A-Z]\.\s*/, '') ?? null;
+  const safeHeadshot = (url: unknown) =>
+    typeof url === 'string' && url.startsWith('https://assets.nhle.com/') ? url : null;
   const leader = (person: LandingLeader | undefined) => {
-    const name = person?.lastName?.default ?? person?.name?.default;
-    return name && num(person?.value) !== null ? { name, points: person!.value! } : null;
+    const name = lastName(person);
+    return name && num(person?.value) !== null
+      ? {
+          name,
+          points: person!.value!,
+          number: num(person?.sweaterNumber),
+          headshot: safeHeadshot(person?.headshot),
+        }
+      : null;
+  };
+  // Most games played: the regular starter (the feed doesn't name tonight's).
+  const goalie = (side: 'awayTeam' | 'homeTeam') => {
+    const leaders = landing?.matchup?.goalieComparison?.[side]?.leaders ?? [];
+    const top = [...leaders].sort((a, b) => (num(b.gamesPlayed) ?? 0) - (num(a.gamesPlayed) ?? 0))[0];
+    const name = lastName(top);
+    return top && name
+      ? {
+          name,
+          number: num(top.sweaterNumber),
+          headshot: safeHeadshot(top.headshot),
+          record: typeof top.record === 'string' ? top.record : null,
+          gaa: num(top.gaa),
+          savePct: num(top.savePctg),
+        }
+      : null;
+  };
+  const topScorer = (side: 'awayTeam' | 'homeTeam') => {
+    const teamInfo = landing?.[side];
+    const skaters = (landing?.matchup?.skaterSeasonStats?.skaters ?? []).filter(
+      (skater) => skater.teamId === teamInfo?.id && num(skater.points) !== null,
+    );
+    const top = skaters.sort(
+      (a, b) => (num(b.points) ?? 0) - (num(a.points) ?? 0) || (num(b.goals) ?? 0) - (num(a.goals) ?? 0),
+    )[0];
+    const name = lastName(top);
+    const season = num(landing?.season);
+    return top && name
+      ? {
+          name,
+          number: num(top.sweaterNumber),
+          headshot:
+            season && teamInfo?.abbrev && /^[A-Z]{2,3}$/.test(teamInfo.abbrev) && num(top.playerId)
+              ? `https://assets.nhle.com/mugs/nhl/${season}/${teamInfo.abbrev}/${top.playerId}.png`
+              : null,
+          goals: num(top.goals) ?? 0,
+          assists: num(top.assists) ?? 0,
+          points: num(top.points) ?? 0,
+        }
+      : null;
   };
   const team = (side: 'awayTeam' | 'homeTeam', person: LandingLeader | undefined) => {
     const stats = rail.teamSeasonStats?.[side];
     const last10 = rail.last10Record?.[side];
     return {
+      goalie: goalie(side),
+      topScorer: topScorer(side),
       last10: last10?.record ?? null,
       streak: last10?.streakType && num(last10.streak) ? `${last10.streakType}${last10.streak}` : null,
       ppPct: num(stats?.ppPctg),
