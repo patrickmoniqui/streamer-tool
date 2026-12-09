@@ -4655,6 +4655,9 @@ async function handleNhlPenalties(gameId: string, ctx: ExecutionContext): Promis
 }
 
 const PREGAME_CACHE_SECONDS = 600;
+// Matchup numbers barely move on game day: keep the last good copy to fall back on
+// when the NHL refuses (it rate-limits hard right at puck time).
+const PREGAME_STALE_SECONDS = 12 * 3600;
 
 interface RightRailTeamStats {
   ppPctg?: number;
@@ -4691,6 +4694,7 @@ async function handleNhlPregame(gameId: string, ctx: ExecutionContext): Promise<
   headers.set('Cache-Control', `public, max-age=${PREGAME_CACHE_SECONDS}`);
   const cache = caches.default;
   const cacheKey = new Request(`${NHL_API_BASE}/gamecenter/${gameId}/right-rail?__pregame=1`, { method: 'GET' });
+  const staleKey = new Request(`${NHL_API_BASE}/gamecenter/${gameId}/right-rail?__pregame=stale`, { method: 'GET' });
   const cached = await cache.match(cacheKey);
 
   if (cached) {
@@ -4729,7 +4733,14 @@ async function handleNhlPregame(gameId: string, ctx: ExecutionContext): Promise<
     rail = railResult.value;
     landing = landingResult.status === 'fulfilled' ? landingResult.value : null;
   } catch (error) {
+    const stale = await cache.match(staleKey);
+    if (stale) {
+      headers.set('X-Proxy-Cache', 'STALE');
+      headers.set('Cache-Control', 'public, max-age=60');
+      return new Response(stale.body, { status: 200, headers });
+    }
     const detail = error instanceof Error ? error.message : 'network error';
+    headers.set('Cache-Control', 'no-store');
     return new Response(JSON.stringify({ error: 'NHL data temporarily unavailable', detail }), { status: 503, headers });
   }
 
@@ -4765,7 +4776,14 @@ async function handleNhlPregame(gameId: string, ctx: ExecutionContext): Promise<
     away: team('awayTeam', pointsLeader?.awayLeader),
     home: team('homeTeam', pointsLeader?.homeLeader),
   });
-  ctx.waitUntil(cache.put(cacheKey, new Response(body, { headers })));
+  const staleHeaders = new Headers(headers);
+  staleHeaders.set('Cache-Control', `public, max-age=${PREGAME_STALE_SECONDS}`);
+  ctx.waitUntil(
+    Promise.all([
+      cache.put(cacheKey, new Response(body, { headers })),
+      cache.put(staleKey, new Response(body, { headers: staleHeaders })),
+    ]),
+  );
   headers.set('X-Proxy-Cache', 'MISS');
   return new Response(body, { status: 200, headers });
 }

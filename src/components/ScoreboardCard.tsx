@@ -1,7 +1,7 @@
 import { GameStartFlash, useGameStartFlash } from './GameStartFlash';
 import { localizedName, t } from '../lib/i18n';
 import { PregameCarousel } from './PregameCarousel';
-import { useAwaitingPuckDrop, usePregameStats } from '../lib/pregame';
+import { PREGAME_PREFETCH_MS, useAwaitingPuckDrop, usePregameStats } from '../lib/pregame';
 import { ReplayClipTakeover, useReplayClip, type ReplayClipOptions } from './ReplayClip';
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -378,9 +378,13 @@ export function ScoreboardCard({
   const replayClip = useReplayClip(layout === 'compact' ? game : null, replayClips);
   const awaitingPuckDrop = useAwaitingPuckDrop(game);
   const statusDetail = useDisplayedStatusDetail(game, showClock, previousGame, awaitingPuckDrop);
+  // Fetched from half an hour before puck time so it's ready (and cached) before the rush.
+  const startMs = game ? new Date(game.startTimeUTC).getTime() : NaN;
+  const nearPuckTime =
+    !!game && isUpcomingGame(game) && Number.isFinite(startMs) && startMs - Date.now() <= PREGAME_PREFETCH_MS;
   const pregameStats = usePregameStats(
     game && game.sport !== 'soccer' ? game.id : null,
-    awaitingPuckDrop,
+    awaitingPuckDrop || nearPuckTime,
   );
   const [manualGoalFlash, setManualGoalFlash] = useState<GoalFlashState | null>(null);
 

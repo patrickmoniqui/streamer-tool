@@ -6,6 +6,11 @@ import type { NhlGame } from './types';
 /** How long after puck time an upcoming game may still read "starting soon". */
 const STARTING_SOON_WINDOW_MS = 3 * 3_600_000;
 const PREGAME_REFRESH_MS = 10 * 60_000;
+/** After a failed load: try again soon (30 s, 1 min, 2 min… up to 5 min). */
+const PREGAME_RETRY_MS = 30_000;
+const PREGAME_RETRY_MAX_MS = 5 * 60_000;
+/** Load the numbers this long before puck time, ahead of the rush on the NHL API at start. */
+export const PREGAME_PREFETCH_MS = 30 * 60_000;
 
 /**
  * Between the scheduled start and the real puck drop: the feed still says upcoming
@@ -53,32 +58,44 @@ export interface PregameStats {
   home: PregameTeamStats;
 }
 
-/** Loads the matchup numbers while `enabled` (only during "starting soon"). */
+/**
+ * Loads the matchup numbers while `enabled` (the last half hour before puck time and
+ * during "starting soon"). Failed loads retry with backoff; the last good copy is kept.
+ */
 export function usePregameStats(gameId: number | null, enabled: boolean): PregameStats | null {
   const [stats, setStats] = useState<PregameStats | null>(null);
 
   useEffect(() => {
     if (!enabled || !gameId) return;
     let cancelled = false;
+    let timer = 0;
+    let retryMs = PREGAME_RETRY_MS;
     const controller = new AbortController();
 
     const load = async () => {
+      let ok = false;
       try {
         const response = await fetch(`${getApiBaseUrl()}/nhl/pregame/${gameId}`, { signal: controller.signal });
-        if (!response.ok) return;
-        const data = (await response.json()) as PregameStats;
-        if (!cancelled && data?.gameId === gameId) setStats(data);
+        if (response.ok) {
+          const data = (await response.json()) as PregameStats;
+          if (!cancelled && data?.gameId === gameId) {
+            setStats(data);
+            ok = true;
+          }
+        }
       } catch {
-        // No carousel this time; the scorebug stays as it is.
+        // Retried below; until then the scorebug shows STARTING SOON without stats.
       }
+      if (cancelled) return;
+      timer = window.setTimeout(load, ok ? PREGAME_REFRESH_MS : retryMs);
+      retryMs = ok ? PREGAME_RETRY_MS : Math.min(retryMs * 2, PREGAME_RETRY_MAX_MS);
     };
 
     void load();
-    const id = window.setInterval(load, PREGAME_REFRESH_MS);
     return () => {
       cancelled = true;
       controller.abort();
-      window.clearInterval(id);
+      window.clearTimeout(timer);
     };
   }, [gameId, enabled]);
 
