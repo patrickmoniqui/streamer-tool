@@ -114,7 +114,9 @@ export function parseConfig(search: string): OverlayConfig {
     teams,
     gameId: Number.isFinite(gameId) ? gameId : undefined,
     refreshSeconds,
-    playoffsOnly: parseBoolean(params.get('playoffs'), DEFAULT_CONFIG.playoffsOnly),
+    // "Playoffs only" left setup on 2026-12-07; links made before still carry playoffs=1,
+    // which hid every regular-season game. Ignored now (in the playoffs it changed nothing).
+    playoffsOnly: false,
     showClock: parseBoolean(params.get('clock'), DEFAULT_CONFIG.showClock),
     muted: parseBoolean(params.get('mute'), DEFAULT_CONFIG.muted),
     showCredit: true,
@@ -149,10 +151,8 @@ export function parseConfigOverrides(search: string): Partial<OverlayConfig> {
     overrides.refreshSeconds = normalizeRefreshSeconds(refreshRaw);
   }
 
-  const playoffsOnly = parseOptionalBoolean(params.get('playoffs'));
   const showClock = parseOptionalBoolean(params.get('clock'));
   const muted = parseOptionalBoolean(params.get('mute'));
-  if (playoffsOnly !== undefined) overrides.playoffsOnly = playoffsOnly;
   if (showClock !== undefined) overrides.showClock = showClock;
   if (muted !== undefined) overrides.muted = muted;
 
