@@ -2,15 +2,19 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Sport Live Feed Goal Overlay</title>
-    <meta
-      name="description"
-      content="Transparent browser-source overlay that plays a fullscreen animation when selected teams score."
-    />
+    <title>Sport Live Feed</title>
+    <!--
+      The full-screen goal animation was removed (v0.2.11). Streamers may still have this
+      link as an OBS browser source: stay a blank, transparent page so nothing shows on stream
+      (deleting it would send them through 404.html to the setup page).
+    -->
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: transparent;
+      }
+    </style>
   </head>
-  <body class="overlay-shell live-goal-shell">
-    <div id="root"></div>
-    <script type="module" src="/src/main-live-goal.tsx"></script>
-  </body>
+  <body></body>
 </html>

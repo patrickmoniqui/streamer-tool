@@ -1,14 +1,13 @@
 import { getApiBaseUrl } from './config';
 import type { OverlayConfig } from './types';
-import { buildLiveGoalOverlayUrl, buildOverlayUrl } from './urlState';
+import { buildOverlayUrl } from './urlState';
 
 const INSTALL_ID_STORAGE_KEY = 'sport-live-feed-install-id';
 
 export type AnalyticsEventType =
   | 'settings_opened'
   | 'overlay_link_copied'
-  | 'overlay_loaded'
-  | 'live_goal_overlay_loaded';
+  | 'overlay_loaded';
 
 interface AnalyticsEventPayload {
   appVersion: string;
@@ -147,15 +146,6 @@ export function buildTrackedOverlayUrl(
   installId = getAnalyticsInstallId(),
 ): string {
   const overlayUrl = new URL(buildOverlayUrl(config));
-  overlayUrl.searchParams.set('install', installId);
-  return overlayUrl.toString();
-}
-
-export function buildTrackedLiveGoalOverlayUrl(
-  config: OverlayConfig,
-  installId = getAnalyticsInstallId(),
-): string {
-  const overlayUrl = new URL(buildLiveGoalOverlayUrl(config));
   overlayUrl.searchParams.set('install', installId);
   return overlayUrl.toString();
 }

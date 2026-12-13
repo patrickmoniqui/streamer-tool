@@ -16,7 +16,6 @@ import {
   type GameScoreProfile,
 } from '../lib/gameScoreProfile';
 import {
-  buildTrackedLiveGoalOverlayUrl,
   buildTrackedOverlayUrl,
   getAnalyticsInstallId,
   trackAnalyticsEvent,
@@ -154,7 +153,6 @@ export function SettingsPage() {
     alignment: 'away' | 'home';
   } | null>(null);
   const [overlayCopied, setOverlayCopied] = useState(false);
-  const [liveGoalCopied, setLiveGoalCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [twitchGateStatus, setTwitchGateStatus] = useState<TwitchGateStatus | null>(
     null,
@@ -167,10 +165,8 @@ export function SettingsPage() {
   const [draggedTeamIndex, setDraggedTeamIndex] = useState<number | null>(null);
   const [dragOverTeamIndex, setDragOverTeamIndex] = useState<number | null>(null);
   const overlayLinkRef = useRef<HTMLTextAreaElement | null>(null);
-  const liveGoalLinkRef = useRef<HTMLTextAreaElement | null>(null);
   const persistentLinkRef = useRef<HTMLTextAreaElement | null>(null);
   const lastOverlayLinkCopyTrackedAtRef = useRef(0);
-  const lastLiveGoalLinkCopyTrackedAtRef = useRef(0);
   const { data, error, loading } = useOverlayData(config);
   const previousGame = findPreviousFinalGame(data.selectedGame, data.games);
   const nextGame = findNextGame(data.selectedGame, data.games, config.teams);
@@ -198,7 +194,6 @@ export function SettingsPage() {
         ? selectedTeamNames.join(', ')
         : `${config.teams.length} teams selected`;
   const trackedOverlayUrl = buildTrackedOverlayUrl(config, installId);
-  const trackedLiveGoalOverlayUrl = buildTrackedLiveGoalOverlayUrl(config, installId);
   const persistentOverlayUrl = savedProfile
     ? buildPersistentOverlayUrl(savedProfile.profileId)
     : null;
@@ -221,16 +216,6 @@ export function SettingsPage() {
 
     return () => window.clearTimeout(timeoutId);
   }, [overlayCopied]);
-
-  useEffect(() => {
-    if (!liveGoalCopied) {
-      return;
-    }
-
-    const timeoutId = window.setTimeout(() => setLiveGoalCopied(false), 1_500);
-
-    return () => window.clearTimeout(timeoutId);
-  }, [liveGoalCopied]);
 
   useEffect(() => {
     if (!persistentCopied) {
@@ -347,22 +332,6 @@ export function SettingsPage() {
     lastOverlayLinkCopyTrackedAtRef.current = now;
     void trackAnalyticsEvent('overlay_link_copied', config, { installId });
     setOverlayCopied(true);
-  }
-
-  function handleLiveGoalLinkCopied() {
-    const now = Date.now();
-
-    if (now - lastLiveGoalLinkCopyTrackedAtRef.current < 1_000) {
-      setLiveGoalCopied(true);
-      return;
-    }
-
-    lastLiveGoalLinkCopyTrackedAtRef.current = now;
-    void trackAnalyticsEvent('overlay_link_copied', config, {
-      installId,
-      pathname: '/live-goal/overlay.html',
-    });
-    setLiveGoalCopied(true);
   }
 
   async function saveProfile() {
@@ -811,36 +780,6 @@ export function SettingsPage() {
               <span>Show testing tools</span>
             </label>
           ) : null}
-
-          <div className="field">
-            <span>Full-screen goal animation URL</span>
-            <textarea
-              ref={liveGoalLinkRef}
-              readOnly
-              value={trackedLiveGoalOverlayUrl}
-              rows={4}
-              onCopy={handleLiveGoalLinkCopied}
-            />
-            <small className="field-hint">
-              Optional. Add it as a second browser source, on top of your
-              scene, for full-screen goal celebrations.
-            </small>
-          </div>
-
-          <button
-            className="secondary-button full-width-button"
-            type="button"
-            onClick={() =>
-              void copyUrl(
-                trackedLiveGoalOverlayUrl,
-                liveGoalLinkRef,
-                handleLiveGoalLinkCopied,
-                'live goal animation URL',
-              )
-            }
-          >
-            {liveGoalCopied ? 'Copied' : 'Copy live goal URL'}
-          </button>
             </div>
           </details>
 

@@ -228,24 +228,3 @@ export function buildOverlayUrl(config: OverlayConfig): string {
 
   return overlayUrl.toString();
 }
-
-export function buildLiveGoalOverlayUrl(config: OverlayConfig): string {
-  const overlayUrl = new URL('./live-goal/overlay.html', window.location.href);
-  overlayUrl.searchParams.set('style', config.style);
-  overlayUrl.searchParams.set('sport', config.sport);
-  overlayUrl.searchParams.set('layout', config.layout);
-  overlayUrl.searchParams.set('goalAnimation', config.goalAnimation);
-  if (config.playoffsOnly) overlayUrl.searchParams.set('playoffs', '1');
-  overlayUrl.searchParams.set('clock', config.showClock ? '1' : '0');
-  overlayUrl.searchParams.set('mute', config.muted ? '1' : '0');
-
-  if (config.teams.length) {
-    overlayUrl.searchParams.set('teams', config.teams.join(','));
-  }
-
-  if (config.gameId) {
-    overlayUrl.searchParams.set('gameId', String(config.gameId));
-  }
-
-  return overlayUrl.toString();
-}
