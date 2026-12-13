@@ -6,6 +6,7 @@ const ESPN_SOCCER_SCOREBOARD_URL =
 const TWITCH_AUTHORIZE_URL = 'https://id.twitch.tv/oauth2/authorize';
 const TWITCH_TOKEN_URL = 'https://id.twitch.tv/oauth2/token';
 const TWITCH_VALIDATE_URL = 'https://id.twitch.tv/oauth2/validate';
+const TWITCH_FOLLOWED_CHANNELS_URL = 'https://api.twitch.tv/helix/channels/followed';
 const SESSION_COOKIE_NAME = 'twitch_gate_session';
 const OAUTH_STATE_COOKIE_NAME = 'twitch_oauth_state';
 
@@ -16,6 +17,8 @@ interface Env extends DancefloorEnv {
   ADMIN_TWITCH_LOGINS?: string;
   SOCCER_SCOREBOARD_URL?: string;
   TWITCH_GATE_ENABLED?: string;
+  // Twitch user ID of the channel viewers must follow to pass the gate.
+  TWITCH_BROADCASTER_ID?: string;
   TWITCH_ALLOWED_ORIGIN?: string;
   TWITCH_CLIENT_ID?: string;
   TWITCH_CLIENT_SECRET?: string;
@@ -213,6 +216,10 @@ interface TwitchTokenResponse {
   refresh_token?: string;
   scope?: string[];
   token_type: string;
+}
+
+interface TwitchFollowedChannelsResponse {
+  data?: Array<{ broadcaster_id: string }>;
 }
 
 interface TwitchValidationResponse {
@@ -1370,7 +1377,38 @@ function getMissingTwitchConfig(env: Env): string[] {
     missing.push('TWITCH_SESSION_SECRET');
   }
 
+  if (!env.TWITCH_BROADCASTER_ID) {
+    missing.push('TWITCH_BROADCASTER_ID');
+  }
+
   return missing;
+}
+
+/** Whether the signed-in viewer follows the gate's channel (needs the user:read:follows scope). */
+async function checkTwitchFollow(
+  accessToken: string,
+  clientId: string,
+  userId: string,
+  broadcasterId: string,
+): Promise<boolean> {
+  const url = new URL(TWITCH_FOLLOWED_CHANNELS_URL);
+  url.searchParams.set('user_id', userId);
+  url.searchParams.set('broadcaster_id', broadcasterId);
+
+  const response = await fetch(url, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Client-Id': clientId,
+    },
+  });
+
+  if (!response.ok) {
+    throw new Error(`Twitch follower check failed with ${response.status}`);
+  }
+
+  const payload = (await response.json()) as TwitchFollowedChannelsResponse;
+
+  return Array.isArray(payload.data) && payload.data.length > 0;
 }
 
 async function exchangeCodeForToken(

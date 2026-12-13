@@ -237,13 +237,15 @@ TWITCH_CLIENT_ID = "<twitch-client-id>"
 TWITCH_CLIENT_SECRET = "<twitch-client-secret>"
 TWITCH_REDIRECT_URI = "https://your-worker-subdomain.workers.dev/auth/twitch/callback"
 TWITCH_SESSION_SECRET = "<long-random-secret>"
+TWITCH_BROADCASTER_ID = "<numeric-twitch-user-id-viewers-must-follow>"
 TWITCH_SUCCESS_REDIRECT_URL = "https://<your-user>.github.io/<repo>/"
 ```
 
 Set `VITE_ENABLE_TWITCH_GATE=true` in the frontend build and
 `TWITCH_GATE_ENABLED = "true"` in the Worker. Register the exact Worker callback
 URL with Twitch, configure the client secret with `wrangler secret put`, and use a
-long random `TWITCH_SESSION_SECRET`.
+long random `TWITCH_SESSION_SECRET`. The gate unlocks for viewers who follow
+the channel in `TWITCH_BROADCASTER_ID` (its numeric user ID, not the login).
 
 Apply the profile schema to the same D1 database bound as `ANALYTICS_DB`:
 
