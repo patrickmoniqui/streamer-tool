@@ -20,15 +20,23 @@ A live scorebug for the game you're watching on stream.
 
 Open [stream.keylight.ca/game-score](https://stream.keylight.ca/game-score/), choose a sport and team, and copy the link into an OBS **Browser** source.
 
+| | Stacked layout | Compact layout |
+|---|---|---|
+| **NHL** | <img src="docs/images/game-score-nhl-stacked.png" alt="NHL final score, stacked layout: Boston 1, Carolina 4, with shots on goal and the last goal scorer" width="320"> | <img src="docs/images/game-score-nhl-compact.png" alt="NHL compact bar before puck drop: Columbus at New York Rangers with a countdown and both records" width="420"> |
+| **NFL** | <img src="docs/images/game-score-nfl-stacked.png" alt="NFL live score, stacked layout: Giants 7, Seahawks 17 in the second quarter, 2nd and goal in the red zone" width="320"> | <img src="docs/images/game-score-nfl-compact.png" alt="NFL compact bar: Giants 7, Seahawks 17, second quarter, Giants ball on 2nd and goal" width="420"> |
+| **Soccer** | <img src="docs/images/game-score-soccer-stacked.png" alt="Soccer full-time score, stacked layout: Bournemouth 1, Arsenal 4" width="320"> | <img src="docs/images/game-score-soccer-compact.png" alt="Soccer compact bar at full time: Bournemouth 1, Arsenal 4" width="420"> |
+
 ### Globe Check-In
 
-A spinning globe that fills up as viewers type `!checkin <city>` in your Twitch chat. New check-ins can rotate into view and zoom in, and countries light up as people from them check in. Connect your Twitch account at [stream.keylight.ca/globe](https://stream.keylight.ca/globe/), save your look, and use the permanent link `stream.keylight.ca/globe/<your-channel>` in OBS.
+A spinning 3D globe that fills up as viewers type `!checkin <city>` in your Twitch chat. New check-ins can rotate into view and zoom in, and countries light up as people from them check in. Connect your Twitch account at [stream.keylight.ca/globe](https://stream.keylight.ca/globe/), save your look, and use the permanent link `stream.keylight.ca/globe/<your-channel>` in OBS.
+
+<img src="docs/images/globe.png" alt="3D globe with viewer names pinned on Montréal, Toronto, Vancouver, New York, Mexico City, São Paulo and Europe, and the countries they're in highlighted" width="420">
 
 ### Dancefloor
 
 Turns channel point rewards, Bits, subscriptions and gift subs into dancing stick figures that wear the viewer's Twitch avatar. Each trigger has its own dance time, with a queue when the floor is full. Connect at [stream.keylight.ca/dancefloor](https://stream.keylight.ca/dancefloor/). Your overlay keeps listening for Twitch events after you close the settings page.
 
-All three tools are experimental. Feedback and bug reports are welcome in [Issues](../../issues).
+The screenshots use real games; the globe's viewer names are made up. All three tools are experimental. Feedback and bug reports are welcome in [Issues](../../issues).
 
 ## Where the data comes from
 

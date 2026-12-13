@@ -64,10 +64,12 @@ export function getTeamFacts(game: NhlGame, team: TeamRecord): string[] {
   }
 
   if (isFootballSport(game.sport) && isLiveGame(game)) {
-    // The team with the ball: "● 3rd & 4".
+    // Only the team with the ball shows the down ("3rd & 4"), which marks possession; the
+    // line already separates facts with " • ", so no extra dot.
     const side = team === game.awayTeam ? 'away' : 'home';
     const situation = game.football;
-    return situation?.possession === side ? [`● ${getShortDownDistance(situation.downDistance) ?? ''}`.trim()] : [];
+    const down = getShortDownDistance(situation?.downDistance);
+    return situation?.possession === side && down ? [down] : [];
   }
 
   if (isUpcomingGame(game)) {
