@@ -385,6 +385,7 @@ export function UsersSection({
               <thead>
                 <tr>
                   <th>User</th>
+                  <th title="Shortened (/24 or /48) and hashed; changes monthly">IP (hashed)</th>
                   <th>Status</th>
                   <th>Location</th>
                   <th>Browser</th>
@@ -425,20 +426,24 @@ export function UsersSection({
                           <code className="ops-user-sub" title={user.installId ?? user.id}>
                             {(user.installId ?? user.id).slice(0, 12)}
                           </code>
-                          {networkKeys(user).map((key) => (
-                            <button
-                              key={key}
-                              type="button"
-                              className="ops-network-badge"
-                              title="Hashed IP (/24 or /48). Click to show every install with the same hash."
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                setQuery(key);
-                              }}
-                            >
-                              IP {key}
-                            </button>
-                          ))}
+                        </td>
+                        <td>
+                          {networkKeys(user).length
+                            ? networkKeys(user).map((key) => (
+                                <button
+                                  key={key}
+                                  type="button"
+                                  className="ops-network-badge"
+                                  title="Hashed IP (/24 or /48). Click to show every install with the same hash."
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    setQuery(key);
+                                  }}
+                                >
+                                  {key}
+                                </button>
+                              ))
+                            : '—'}
                         </td>
                         <td>
                           {user.live.length ? (
@@ -491,7 +496,7 @@ export function UsersSection({
                       </tr>
                       {isOpen ? (
                         <tr className="ops-users-detail">
-                          <td colSpan={9}>
+                          <td colSpan={10}>
                             <dl>
                               <Detail label="Install ID">
                                 <code>{user.installId ?? user.id}</code>
