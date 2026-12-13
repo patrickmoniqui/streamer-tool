@@ -1,8 +1,10 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   fetchAdminUsers,
+  fetchLoggedRequests,
   type AdminUser,
   type AdminUsers,
+  type LoggedRequests,
   type UserPlace,
   type UserSettings,
 } from '../../lib/adminAnalytics';
@@ -287,6 +289,125 @@ function UrlRow({ label: title, url }: { label: string; url: string }) {
   );
 }
 
+const LOGGED_REQUEST_HOURS = [
+  [24, '24 h'],
+  [72, '3 days'],
+  [168, '7 days'],
+] as const;
+
+/**
+ * This install's requests in Cloudflare's request logs, read when asked (never stored):
+ * heartbeats carrying its install ID, plus requests from its hashed IP block.
+ */
+function LoggedRequestsDetail({
+  credential,
+  installId,
+  formatAge,
+  now,
+}: {
+  credential: string;
+  installId: string;
+  formatAge: FormatAge;
+  now: number;
+}) {
+  const [hours, setHours] = useState<number>(24);
+  const [data, setData] = useState<LoggedRequests | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      setData(await fetchLoggedRequests(credential, installId, hours));
+      setError(null);
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : 'Unable to read Cloudflare logs.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="ops-user-urls">
+      <dt>Logged requests</dt>
+      <dd>
+        <div className="ops-users-toolbar" onClick={(event) => event.stopPropagation()}>
+          <select
+            className="admin-input"
+            value={hours}
+            onChange={(event) => setHours(Number(event.target.value))}
+            aria-label="Logged requests window"
+          >
+            {LOGGED_REQUEST_HOURS.map(([value, text]) => (
+              <option key={value} value={value}>
+                Last {text}
+              </option>
+            ))}
+          </select>
+          <button type="button" className="secondary-button" onClick={() => void load()} disabled={loading}>
+            {loading ? 'Loading…' : data ? 'Reload' : 'Load from Cloudflare'}
+          </button>
+        </div>
+        {error ? <span className="ops-user-sub is-issue" role="alert">{error}</span> : null}
+        {data ? (
+          <>
+            <span className="ops-user-sub">
+              {data.requests.length} found · about 1% of requests are logged, kept 7 days
+              {data.networkKeys ? ` · ${data.scanned.toLocaleString()} logged requests checked by IP` : ' · no hashed IP for this install yet'}
+              {data.complete ? '' : ' (more exist: narrow the window)'}
+            </span>
+            {data.requests.length ? (
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>When</th>
+                      <th>Request</th>
+                      <th>Status</th>
+                      <th>IP</th>
+                      <th>Where</th>
+                      <th>Browser</th>
+                      <th>Match</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.requests.map((entry) => (
+                      <tr key={entry.id ?? `${entry.at}-${entry.path}`}>
+                        <td title={new Date(entry.at).toLocaleString()}>{formatAge(entry.at, now)}</td>
+                        <td>
+                          <code>{[entry.method, entry.path].filter(Boolean).join(' ')}</code>
+                        </td>
+                        <td>
+                          {entry.status ?? '—'}
+                          {entry.durationMs !== null ? <span className="ops-user-sub">{entry.durationMs} ms</span> : null}
+                        </td>
+                        <td>
+                          <code>{entry.ip ?? '—'}</code>
+                        </td>
+                        <td>
+                          {[entry.city, entry.country].filter(isKnown).join(', ') || '—'}
+                          {isKnown(entry.network) ? <span className="ops-user-sub">{entry.network}</span> : null}
+                        </td>
+                        <td>
+                          {entry.obsVersion ? `OBS ${entry.obsVersion}` : isKnown(entry.browser) ? entry.browser : '—'}
+                          {isKnown(entry.platform) ? <span className="ops-user-sub">{entry.platform}</span> : null}
+                        </td>
+                        <td title={entry.matchedBy === 'install' ? 'Heartbeat with this install ID' : 'Same hashed IP block'}>
+                          {entry.matchedBy === 'install' ? 'Install' : 'IP block'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
+          </>
+        ) : null}
+      </dd>
+    </div>
+  );
+}
+
 /** Every install with where it runs, in what browser and with which setup: for debugging one streamer's case. */
 export function UsersSection({
   credential,
@@ -557,6 +678,15 @@ export function UsersSection({
                                   )}
                                 </dd>
                               </div>
+                              {user.installId ? (
+                                <LoggedRequestsDetail
+                                  key={user.installId}
+                                  credential={credential}
+                                  installId={user.installId}
+                                  formatAge={formatAge}
+                                  now={now}
+                                />
+                              ) : null}
                               {user.live.length ? (
                                 <Detail label="Live overlays">
                                   {user.live.map((entry) => (

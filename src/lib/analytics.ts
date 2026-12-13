@@ -309,11 +309,15 @@ export function startOverlayHeartbeat(options: OverlayHeartbeatOptions): () => v
   }
 
   const instanceId = createInstallId();
-  const url = `${getApiBaseUrl()}/analytics/heartbeat`;
+  const installId = options.installId?.trim() || null;
+  const heartbeatPath = `${getApiBaseUrl()}/analytics/heartbeat`;
+  // The install also goes in the URL: Cloudflare's request logs keep URLs but not bodies,
+  // so the admin page can find this install's logged heartbeats.
+  const url = installId ? `${heartbeatPath}?install=${encodeURIComponent(installId)}` : heartbeatPath;
   const basePayload = {
     instanceId,
     overlay: options.overlay,
-    installId: options.installId?.trim() || null,
+    installId,
     channel: options.channel?.trim().toLowerCase() || null,
     profileId: options.profileId?.trim() || null,
     url: getReportedPageUrl(),
@@ -322,7 +326,7 @@ export function startOverlayHeartbeat(options: OverlayHeartbeatOptions): () => v
     buildNumber: __APP_BUILD_NUMBER__ || null,
   };
   let stopped = false;
-  const stopWatching = watchOverlayErrors(url);
+  const stopWatching = watchOverlayErrors(heartbeatPath);
 
   const beat = () => {
     // Take the counts now; put them back if this heartbeat doesn't arrive.

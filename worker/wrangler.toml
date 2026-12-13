@@ -22,6 +22,8 @@ TWITCH_SESSION_TTL_SECONDS = "86400"
 # Twitch logins (comma-separated) that can open the admin dashboard with
 # "Connect with Twitch" instead of the ANALYTICS_READ_TOKEN secret.
 ADMIN_TWITCH_LOGINS = "djmoneykey"
+# For the admin "Logged requests" lookup (with the CF_OBSERVABILITY_TOKEN secret).
+CF_ACCOUNT_ID = "c8ed34df9a3dc50e436aefb4a6050eda"
 # Discord alerts: set the webhook with `wrangler secret put DISCORD_ALERT_WEBHOOK_URL`.
 # Optional: link alerts to the admin page.
 # ADMIN_DASHBOARD_URL = "https://your-site/admin/"

@@ -29,6 +29,10 @@ interface Env extends DancefloorEnv {
   ADMIN_DASHBOARD_URL?: string;
   // Secret: keys the hashed network block (IPv4 /24, IPv6 /48) stored for admin grouping. Unset = none stored.
   NETWORK_HASH_SECRET?: string;
+  // Admin "Logged requests": reads this worker's Cloudflare request logs (Workers Logs).
+  // Secret: API token with "Workers Observability Read" only. Unset = the feature is off.
+  CF_OBSERVABILITY_TOKEN?: string;
+  CF_ACCOUNT_ID?: string;
 }
 
 let networkHashKey: { secret: string; key: Promise<CryptoKey> } | null = null;
@@ -75,8 +79,13 @@ function getIpNetworkPrefix(ip: string): string | null {
  * month, so installs can't be linked across months by it. Admin-only.
  */
 async function getNetworkKey(request: Request, env: Env, now: number): Promise<string | null> {
+  return hashNetworkOfIp(request.headers.get('CF-Connecting-IP'), env, now);
+}
+
+/** The network key of any address, as of a given time (the month is part of the key). */
+async function hashNetworkOfIp(ipValue: string | null | undefined, env: Env, now: number): Promise<string | null> {
   const secret = env.NETWORK_HASH_SECRET?.trim();
-  const ip = request.headers.get('CF-Connecting-IP')?.trim();
+  const ip = ipValue?.trim();
   const prefix = ip ? getIpNetworkPrefix(ip) : null;
 
   if (!secret || !prefix) {
@@ -3809,6 +3818,268 @@ async function handleAnalyticsUsers(request: Request, env: Env): Promise<Respons
   }
 }
 
+const LOGGED_REQUESTS_SCRIPT = 'nhl-live-feed-worker';
+const LOGGED_REQUESTS_DEFAULT_HOURS = 24;
+// Cloudflare keeps Workers Logs for 7 days and queries at most 7 days at once.
+const LOGGED_REQUESTS_MAX_HOURS = 168;
+// Events read per page, and pages read, when matching by network.
+const LOGGED_REQUESTS_PAGE_SIZE = 2000;
+const LOGGED_REQUESTS_MAX_PAGES = 3;
+const LOGGED_REQUESTS_MAX_RESULTS = 200;
+
+interface TelemetryEvent {
+  timestamp?: number;
+  $metadata?: { id?: string; timestampNs?: string };
+  $workers?: {
+    outcome?: string;
+    wallTimeMs?: number;
+    event?: {
+      request?: {
+        method?: string;
+        url?: string;
+        headers?: Record<string, string>;
+        cf?: Record<string, unknown>;
+      };
+      response?: { status?: number };
+    };
+  };
+}
+
+/** One page of this worker's logged requests from Cloudflare's observability API. */
+async function queryTelemetryEvents(
+  env: Env,
+  from: number,
+  to: number,
+  filters: Array<Record<string, unknown>>,
+  offset?: string,
+): Promise<TelemetryEvent[]> {
+  const response = await fetch(
+    `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID!.trim()}/workers/observability/telemetry/query`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${env.CF_OBSERVABILITY_TOKEN!.trim()}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        queryId: 'admin-logged-requests',
+        timeframe: { from, to },
+        view: 'events',
+        limit: LOGGED_REQUESTS_PAGE_SIZE,
+        dry: true,
+        ...(offset ? { offset, offsetDirection: 'next' } : {}),
+        parameters: {
+          filterCombination: 'and',
+          filters: [
+            { kind: 'filter', key: '$workers.scriptName', type: 'string', operation: 'eq', value: LOGGED_REQUESTS_SCRIPT },
+            { kind: 'filter', key: '$workers.eventType', type: 'string', operation: 'eq', value: 'fetch' },
+            ...filters,
+          ],
+        },
+      }),
+    },
+  );
+  const body = (await response.json().catch(() => null)) as {
+    success?: boolean;
+    errors?: Array<{ message?: string }>;
+    result?: { events?: { events?: TelemetryEvent[] } };
+  } | null;
+
+  if (!response.ok || !body?.success) {
+    const reason = body?.errors?.[0]?.message ?? `HTTP ${response.status}`;
+    throw Object.assign(new Error(`Cloudflare logs: ${reason}`), { status: response.status });
+  }
+
+  return body.result?.events?.events ?? [];
+}
+
+function telemetryEventTime(event: TelemetryEvent): number {
+  if (typeof event.timestamp === 'number') return event.timestamp;
+  const ns = Number(event.$metadata?.timestampNs);
+  return Number.isFinite(ns) ? Math.floor(ns / 1e6) : 0;
+}
+
+function telemetryEventIp(event: TelemetryEvent): string | null {
+  const headers = event.$workers?.event?.request?.headers ?? {};
+  return headers['cf-connecting-ip'] ?? headers['x-real-ip'] ?? null;
+}
+
+/**
+ * The fields the admin page shows for one logged request. Everything else in the
+ * event stays here: other headers (Authorization, cookies), the full URL with its
+ * query (tokens, OAuth codes), postal code, coordinates and TLS fingerprints.
+ */
+function toLoggedRequest(event: TelemetryEvent, matchedBy: 'install' | 'network') {
+  const request = event.$workers?.event?.request;
+  const cf = request?.cf ?? {};
+  const userAgent = request?.headers?.['user-agent'] ?? '';
+  const cfText = (key: string) => (typeof cf[key] === 'string' && cf[key] ? (cf[key] as string) : null);
+  let path: string | null = null;
+
+  try {
+    path = request?.url ? new URL(request.url).pathname : null;
+  } catch {
+    path = null;
+  }
+
+  return {
+    id: event.$metadata?.id ?? null,
+    at: telemetryEventTime(event),
+    method: request?.method ?? null,
+    path,
+    status: event.$workers?.event?.response?.status ?? null,
+    outcome: event.$workers?.outcome ?? null,
+    durationMs: typeof event.$workers?.wallTimeMs === 'number' ? event.$workers.wallTimeMs : null,
+    ip: telemetryEventIp(event),
+    country: cfText('country'),
+    region: cfText('region'),
+    city: cfText('city'),
+    network: cfText('asOrganization'),
+    browser: inferBrowserFamily(userAgent),
+    platform: inferPlatform(userAgent),
+    obsVersion: userAgent.match(/\bOBS\/([\d.]+)/)?.[1] ?? null,
+    matchedBy,
+  };
+}
+
+/**
+ * Admin-only: an install's requests in Cloudflare's request logs (about 1% of requests
+ * are logged, kept 7 days). Matched two ways: heartbeats carrying `?install=<id>`, and
+ * any request whose hashed network block equals one this install was seen on. Nothing
+ * is stored; the logs are read when asked and only a few fields are returned.
+ */
+async function handleAnalyticsUserRequests(request: Request, env: Env): Promise<Response> {
+  const headers = buildAnalyticsCorsHeaders();
+  headers.set('Cache-Control', 'no-store');
+  const db = getAnalyticsDb(env);
+
+  if (request.method !== 'GET') {
+    return new Response('Method not allowed', { status: 405, headers });
+  }
+
+  const access = await getAnalyticsAccess(request, env);
+
+  if (!access.ok) {
+    return jsonResponse({ error: access.error }, headers, access.status);
+  }
+
+  if (!env.CF_OBSERVABILITY_TOKEN?.trim() || !env.CF_ACCOUNT_ID?.trim()) {
+    return jsonResponse(
+      { error: 'Cloudflare logs are not set up: add the CF_OBSERVABILITY_TOKEN secret to the worker.' },
+      headers,
+      503,
+    );
+  }
+
+  const params = new URL(request.url).searchParams;
+  const installId = getPresenceId(params.get('install'), 128);
+
+  if (!installId) {
+    return jsonResponse({ error: 'Missing or invalid install.' }, headers, 400);
+  }
+
+  const hours = getInteger(params.get('hours'), LOGGED_REQUESTS_DEFAULT_HOURS, 1, LOGGED_REQUESTS_MAX_HOURS);
+  const to = Date.now();
+  const from = to - hours * 3_600_000;
+
+  try {
+    // The network keys this install was seen on in the window (they change monthly).
+    const networkKeys = new Set<string>();
+
+    if (db) {
+      await ensureAnalyticsSettingColumns(db, await getAnalyticsTableColumns(db));
+      await ensureOverlayPresenceSchema(db);
+      const [events, presence] = await db.batch<{ network_key: string | null }>([
+        db
+          .prepare(
+            'SELECT DISTINCT network_key FROM analytics_events WHERE install_id = ? AND recorded_at >= ? AND network_key IS NOT NULL',
+          )
+          .bind(installId, from),
+        db
+          .prepare('SELECT DISTINCT network_key FROM overlay_presence WHERE install_id = ? AND network_key IS NOT NULL')
+          .bind(installId),
+      ]);
+
+      for (const row of [...(events.results ?? []), ...(presence.results ?? [])]) {
+        if (row.network_key) networkKeys.add(row.network_key);
+      }
+    }
+
+    const found = new Map<string, ReturnType<typeof toLoggedRequest>>();
+    const add = (event: TelemetryEvent, matchedBy: 'install' | 'network') => {
+      const key = event.$metadata?.id ?? `${telemetryEventTime(event)}:${telemetryEventIp(event)}`;
+      if (!found.has(key)) found.set(key, toLoggedRequest(event, matchedBy));
+    };
+
+    // 1. Exact: heartbeats that carry this install in their URL.
+    const exact = await queryTelemetryEvents(env, from, to, [
+      {
+        kind: 'filter',
+        key: '$workers.event.request.url',
+        type: 'string',
+        operation: 'includes',
+        value: `install=${encodeURIComponent(installId)}`,
+      },
+    ]);
+    for (const event of exact) add(event, 'install');
+
+    // 2. By network: recent requests, hashed here the same way the install's were.
+    let scanned = 0;
+    let complete = true;
+
+    if (networkKeys.size && env.NETWORK_HASH_SECRET?.trim()) {
+      const hashes = new Map<string, Promise<string | null>>();
+      let offset: string | undefined;
+
+      for (let page = 0; page < LOGGED_REQUESTS_MAX_PAGES; page += 1) {
+        const events = await queryTelemetryEvents(env, from, to, [], offset);
+        scanned += events.length;
+
+        for (const event of events) {
+          const ip = telemetryEventIp(event);
+          const at = telemetryEventTime(event);
+          const prefix = ip ? getIpNetworkPrefix(ip) : null;
+          if (!ip || !prefix) continue;
+
+          const cacheKey = `${new Date(at).toISOString().slice(0, 7)}|${prefix}`;
+          if (!hashes.has(cacheKey)) hashes.set(cacheKey, hashNetworkOfIp(ip, env, at));
+          const hash = await hashes.get(cacheKey)!;
+          if (hash && networkKeys.has(hash)) add(event, 'network');
+        }
+
+        offset = events.at(-1)?.$metadata?.id;
+        if (events.length < LOGGED_REQUESTS_PAGE_SIZE || !offset) break;
+        if (page === LOGGED_REQUESTS_MAX_PAGES - 1) complete = false;
+      }
+    }
+
+    const requests = [...found.values()]
+      .sort((a, b) => b.at - a.at)
+      .slice(0, LOGGED_REQUESTS_MAX_RESULTS);
+
+    return jsonResponse(
+      {
+        generatedAt: to,
+        hours,
+        installId,
+        networkKeys: networkKeys.size,
+        scanned,
+        // False when there were more logged requests in the window than were read.
+        complete,
+        requests,
+      },
+      headers,
+    );
+  } catch (error) {
+    const status = (error as { status?: number }).status;
+    return jsonResponse(
+      { error: error instanceof Error ? error.message : 'Unable to read Cloudflare logs.' },
+      headers,
+      status === 429 ? 429 : 502,
+    );
+  }
+}
+
 async function handleAnalyticsSummary(
   request: Request,
   env: Env,
@@ -5694,6 +5965,10 @@ async function routeRequest(request: Request, env: Env, ctx: ExecutionContext): 
 
     if (url.pathname === '/api/analytics/users') {
       return handleAnalyticsUsers(request, env);
+    }
+
+    if (url.pathname === '/api/analytics/users/requests') {
+      return handleAnalyticsUserRequests(request, env);
     }
 
     if (url.pathname === '/api/analytics/summary') {

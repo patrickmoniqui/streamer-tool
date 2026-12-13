@@ -318,6 +318,65 @@ export async function fetchAdminUsers(token: string, days: number, signal?: Abor
   return body;
 }
 
+/** One request from Cloudflare's request logs, reduced to what the admin page shows. */
+export interface LoggedRequest {
+  id: string | null;
+  at: number;
+  method: string | null;
+  path: string | null;
+  status: number | null;
+  outcome: string | null;
+  durationMs: number | null;
+  ip: string | null;
+  country: string | null;
+  region: string | null;
+  city: string | null;
+  network: string | null;
+  browser: string | null;
+  platform: string | null;
+  obsVersion: string | null;
+  /** "install": a heartbeat carrying this install; "network": same hashed IP block. */
+  matchedBy: 'install' | 'network';
+}
+
+export interface LoggedRequests {
+  generatedAt: number;
+  hours: number;
+  installId: string;
+  /** How many hashed network blocks the install was seen on in the window. */
+  networkKeys: number;
+  /** Logged requests read to match by network. */
+  scanned: number;
+  /** False when the window had more logged requests than were read. */
+  complete: boolean;
+  requests: LoggedRequest[];
+}
+
+/** Admin-only: an install's requests in Cloudflare's request logs, read on demand, never stored. */
+export async function fetchLoggedRequests(
+  token: string,
+  installId: string,
+  hours: number,
+  signal?: AbortSignal,
+): Promise<LoggedRequests> {
+  const url = new URL(`${getApiBaseUrl()}/analytics/users/requests`, window.location.origin);
+  url.searchParams.set('install', installId);
+  url.searchParams.set('hours', String(hours));
+  const response = await fetch(url, {
+    headers: { Authorization: `Bearer ${token.trim()}`, Accept: 'application/json' },
+    credentials: 'omit',
+    cache: 'no-store',
+    signal,
+  });
+  const body = (await response.json().catch(() => null)) as (LoggedRequests & { error?: string }) | null;
+
+  if (!response.ok || !body) {
+    throw new Error(body?.error ?? `Logged requests failed with ${response.status}.`);
+  }
+
+  return body;
+}
+
 /** Sends a test message to the Discord alert webhook. Throws with the Worker's reason on failure. */
 export async function sendTestAlert(token: string): Promise<void> {
   const response = await fetch(`${getApiBaseUrl()}/analytics/alerts/test`, {
