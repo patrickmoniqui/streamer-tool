@@ -21,6 +21,8 @@ export interface OverlayConfig {
   muted: boolean;
   showCredit: boolean;
   unlockToken?: string;
+  /** Optional Twitch channel the streamer typed in setup, so the admin page knows whose overlay this is. */
+  channel?: string;
 }
 
 export interface NamedValue {

@@ -60,6 +60,20 @@ function normalizeTeams(values: string[]): string[] {
   );
 }
 
+/**
+ * A Twitch login from what a streamer typed: "MyChannel", "@mychannel" or a pasted
+ * twitch.tv link all give "mychannel". Undefined when it isn't a valid login.
+ */
+export function normalizeChannel(value: string | null | undefined): string | undefined {
+  const text = (value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:https?:\/\/)?(?:www\.|m\.)?twitch\.tv\//, '')
+    .replace(/^@/, '')
+    .replace(/[/?#].*$/, '');
+  return /^[a-z0-9_]{1,25}$/.test(text) ? text : undefined;
+}
+
 function isGoalAnimationStyle(value: string): value is GoalAnimationStyle {
   return ['logo-storm', 'jumbotron', 'logo-rain'].includes(value);
 }
@@ -121,6 +135,7 @@ export function parseConfig(search: string): OverlayConfig {
     muted: parseBoolean(params.get('mute'), DEFAULT_CONFIG.muted),
     showCredit: true,
     unlockToken: params.get('unlock') || undefined,
+    channel: normalizeChannel(params.get('channel')),
   };
 }
 
@@ -138,8 +153,10 @@ export function parseConfigOverrides(search: string): Partial<OverlayConfig> {
   const legacyTeam = params.get('team');
   const gameIdRaw = params.get('gameId');
   const refreshRaw = params.get('refresh');
+  const channel = normalizeChannel(params.get('channel'));
 
   if (isSport(sport)) overrides.sport = sport;
+  if (channel) overrides.channel = channel;
   if (style && isOverlayStyle(style)) overrides.style = style;
   if (params.get('layout') === 'stacked' || params.get('layout') === 'compact') {
     overrides.layout = params.get('layout') as OverlayConfig['layout'];
@@ -203,6 +220,10 @@ export function buildOverlayUrl(config: OverlayConfig): string {
 
   if (config.gameId) {
     overlayUrl.searchParams.set('gameId', String(config.gameId));
+  }
+
+  if (config.channel) {
+    overlayUrl.searchParams.set('channel', config.channel);
   }
 
   return overlayUrl.toString();

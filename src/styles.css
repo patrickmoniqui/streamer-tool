@@ -615,6 +615,7 @@ textarea {
 
 .field select,
 .field textarea,
+.field input[type='text'],
 .admin-input,
 .admin-select {
   width: 100%;
@@ -634,8 +635,13 @@ textarea {
   resize: vertical;
 }
 
+.field input[aria-invalid='true'] {
+  border-color: #ff8a8a;
+}
+
 .field select:hover,
 .field textarea:hover,
+.field input[type='text']:hover,
 .admin-input:hover,
 .admin-select:hover,
 .team-picker-trigger:hover {
@@ -644,6 +650,7 @@ textarea {
 
 .field select:focus,
 .field textarea:focus,
+.field input[type='text']:focus,
 .admin-input:focus,
 .admin-select:focus,
 .team-picker-trigger:focus-visible,

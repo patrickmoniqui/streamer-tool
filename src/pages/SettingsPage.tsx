@@ -27,6 +27,7 @@ import {
   MIN_REFRESH_SECONDS,
   SPORT_OPTIONS,
   buildOverlayUrl,
+  normalizeChannel,
   parseConfig,
 } from '../lib/urlState';
 import type { NhlGame, OverlayConfig } from '../lib/types';
@@ -63,6 +64,25 @@ function getGameTeamName(team: NhlGame['awayTeam']): string {
 
 function getGameTeamLogo(team: NhlGame['awayTeam']): string | undefined {
   return team.logo ?? team.darkLogo;
+}
+
+const CHANNEL_STORAGE_KEY = 'sport-live-feed-channel';
+
+function readSavedChannel(): string | undefined {
+  try {
+    return normalizeChannel(window.localStorage.getItem(CHANNEL_STORAGE_KEY));
+  } catch {
+    return undefined;
+  }
+}
+
+function saveChannel(channel: string | undefined): void {
+  try {
+    if (channel) window.localStorage.setItem(CHANNEL_STORAGE_KEY, channel);
+    else window.localStorage.removeItem(CHANNEL_STORAGE_KEY);
+  } catch {
+    // Storage blocked: the channel still goes in the link.
+  }
 }
 
 function buildSoccerTeams(games: NhlGame[]): SelectableTeam[] {
@@ -115,11 +135,18 @@ export function SettingsPage() {
     ? `v${__APP_VERSION__} · build ${__APP_BUILD_NUMBER__}`
     : `v${__APP_VERSION__}`;
   // "Playoffs only" and the refresh slider were removed from setup; old links that carry them still work.
-  const [config, setConfig] = useState<OverlayConfig>(() => ({
-    ...parseConfig(window.location.search),
-    playoffsOnly: false,
-    refreshSeconds: MIN_REFRESH_SECONDS,
-  }));
+  const [config, setConfig] = useState<OverlayConfig>(() => {
+    const parsed = parseConfig(window.location.search);
+    return {
+      ...parsed,
+      // The channel typed last time on this browser, when the link doesn't carry one.
+      channel: parsed.channel ?? readSavedChannel(),
+      playoffsOnly: false,
+      refreshSeconds: MIN_REFRESH_SECONDS,
+    };
+  });
+  const [channelInput, setChannelInput] = useState(() => config.channel ?? '');
+  const channelInvalid = channelInput.trim() !== '' && !normalizeChannel(channelInput);
   const [installId] = useState(() => getAnalyticsInstallId());
   const [developerMode, setDeveloperMode] = useState(false);
   const [previewGoalFlash, setPreviewGoalFlash] = useState<{
@@ -238,7 +265,12 @@ export function SettingsPage() {
         return fetchMyGameScoreProfile(controller.signal).then((profile) => {
           if (profile) {
             setSavedProfile(profile);
-            setConfig({ ...profile.config, playoffsOnly: false, refreshSeconds: MIN_REFRESH_SECONDS });
+            setConfig((current) => ({
+              ...profile.config,
+              channel: current.channel,
+              playoffsOnly: false,
+              refreshSeconds: MIN_REFRESH_SECONDS,
+            }));
           }
         });
       })
@@ -640,6 +672,34 @@ export function SettingsPage() {
                 : 'No team picked: the overlay follows the best live or upcoming game automatically. You can pick more than one team.'}
             </small>
           </div>
+
+          <label className="field">
+            <span>Your Twitch channel (optional)</span>
+            <input
+              type="text"
+              value={channelInput}
+              placeholder="your_channel"
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={80}
+              aria-invalid={channelInvalid}
+              onChange={(event) => {
+                const value = event.target.value;
+                const channel = normalizeChannel(value);
+                setChannelInput(value);
+                // Only a valid login (or an empty box) changes the link.
+                if (channel || !value.trim()) {
+                  saveChannel(channel);
+                  setConfig((current) => ({ ...current, channel }));
+                }
+              }}
+            />
+            <small className="field-hint">
+              {channelInvalid
+                ? 'Use your Twitch username: letters, numbers and _ only.'
+                : 'Added to your overlay link so we know who uses it and can help if something breaks. Never shown on stream.'}
+            </small>
+          </label>
 
           <details className="advanced-options">
             <summary>

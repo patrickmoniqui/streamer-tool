@@ -81,8 +81,9 @@ export function OverlayPage() {
         overlay: window.location.pathname.includes('/game-score/') ? 'game-score' : 'scoreboard',
         installId,
         profileId,
+        channel: config.channel,
       }),
-    [installId, profileId],
+    [installId, profileId, config.channel],
   );
 
   useEffect(() => {
