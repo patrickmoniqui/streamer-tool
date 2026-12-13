@@ -223,6 +223,7 @@ export function reportOverlayIssue(kind: string): void {
 function getApiRouteLabel(path: string): string {
   if (/\/(?:soccer\/)?score\//.test(path)) return path.includes('/soccer/') ? 'soccer-score' : 'score';
   if (/\/(?:soccer\/)?schedule\//.test(path)) return path.includes('/soccer/') ? 'soccer-schedule' : 'schedule';
+  if (/^\/(?:nfl|ncaaf|ufl)\//.test(path)) return 'football';
   if (path.includes('/globe/profiles/')) return 'globe-profile';
   if (path.includes('/globe/checkins')) return 'globe-checkins';
   if (path.includes('/globe/')) return 'globe';

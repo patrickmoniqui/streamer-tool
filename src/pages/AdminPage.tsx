@@ -62,9 +62,10 @@ const CHECK_LABELS: Record<string, { label: string; description: string }> = {
   database: { label: 'Database (D1)', description: 'Analytics, profiles and presence storage' },
   nhl: { label: 'NHL feed', description: 'api-web.nhle.com scores used by game score' },
   soccer: { label: 'Soccer feed', description: 'ESPN scoreboard used for soccer' },
+  football: { label: 'Football feed', description: 'ESPN scoreboards used for NFL, college and UFL' },
   twitch: { label: 'Twitch', description: 'Twitch sign-in and identity service' },
 };
-const CHECK_ORDER = ['database', 'nhl', 'soccer', 'twitch'];
+const CHECK_ORDER = ['database', 'nhl', 'soccer', 'football', 'twitch'];
 
 type Status = 'good' | 'warning' | 'critical' | 'unknown';
 

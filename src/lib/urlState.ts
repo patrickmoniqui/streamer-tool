@@ -21,7 +21,10 @@ export const DEFAULT_CONFIG: OverlayConfig = {
 
 export const SPORT_OPTIONS: Array<{ value: Sport; label: string }> = [
   { value: 'nhl', label: 'NHL' },
-  { value: 'soccer', label: 'Soccer / Football' },
+  { value: 'soccer', label: 'Soccer' },
+  { value: 'nfl', label: 'NFL' },
+  { value: 'ncaaf', label: 'College football (NCAAF)' },
+  { value: 'ufl', label: 'UFL' },
 ];
 
 function parseBoolean(value: string | null, fallback: boolean): boolean {
@@ -79,7 +82,7 @@ function isGoalAnimationStyle(value: string): value is GoalAnimationStyle {
 }
 
 function isSport(value: string | null): value is Sport {
-  return value === 'nhl' || value === 'soccer';
+  return SPORT_OPTIONS.some((option) => option.value === value);
 }
 
 function normalizeRefreshSeconds(value: string | null): number {

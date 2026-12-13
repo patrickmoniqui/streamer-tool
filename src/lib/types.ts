@@ -1,5 +1,5 @@
 export type AppMode = 'auto' | 'manual';
-export type Sport = 'nhl' | 'soccer';
+export type Sport = 'nhl' | 'soccer' | 'nfl' | 'ncaaf' | 'ufl';
 export type OverlayStyle = 'broadcast' | 'classic' | 'minimal' | 'arena';
 export type OverlayLayout = 'stacked' | 'compact';
 export type GoalAnimationStyle = 'logo-storm' | 'jumbotron' | 'logo-rain';
@@ -138,6 +138,14 @@ export interface NhlGame {
   goals?: GoalEvent[];
   situation?: GameSituation | null;
   tvBroadcasts?: TvBroadcast[];
+  /** Football, live: who has the ball and the down, e.g. "3rd & 4 at KC 35". */
+  football?: FootballSituation;
+}
+
+export interface FootballSituation {
+  possession?: 'away' | 'home';
+  downDistance?: string;
+  redZone?: boolean;
 }
 
 export interface ScheduleDay {

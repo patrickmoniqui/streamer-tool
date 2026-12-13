@@ -11,6 +11,7 @@ const ERROR_SERIES: readonly ChartSeries[] = [
 const ROUTE_LABELS: Record<string, string> = {
   nhl: 'NHL scores',
   soccer: 'Soccer scores',
+  football: 'Football scores',
   'globe-profile': 'Globe settings',
   globe: 'Globe check-ins',
   heartbeat: 'Overlay heartbeats',
@@ -26,6 +27,7 @@ const ROUTE_LABELS: Record<string, string> = {
 const UPSTREAM_LABELS: Record<string, string> = {
   nhl: 'NHL API (api-web.nhle.com)',
   soccer: 'ESPN soccer',
+  football: 'ESPN football',
 };
 
 const OVERLAY_LABELS: Record<string, string> = {
@@ -39,6 +41,7 @@ const ISSUE_TARGETS: Record<string, string> = {
   schedule: 'Schedule',
   'soccer-score': 'Soccer scores',
   'soccer-schedule': 'Soccer schedule',
+  football: 'Football scores',
   'globe-profile': 'Globe settings',
   'globe-checkins': 'Globe check-ins',
   globe: 'Globe API',

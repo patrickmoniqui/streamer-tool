@@ -1,6 +1,7 @@
 import { formatPeriodLabel } from './format';
 import { LOCALE, t } from './i18n';
 import { isFinalGame, isLiveGame, isUpcomingGame } from './gameSelection';
+import { isFootballSport } from './sports';
 import type { GoalEvent, NhlGame, SituationTeam, TeamRecord } from './types';
 
 export type Alignment = 'away' | 'home';
@@ -62,6 +63,13 @@ export function getTeamFacts(game: NhlGame, team: TeamRecord): string[] {
     return [];
   }
 
+  if (isFootballSport(game.sport) && isLiveGame(game)) {
+    // The team with the ball: "● 3rd & 4".
+    const side = team === game.awayTeam ? 'away' : 'home';
+    const situation = game.football;
+    return situation?.possession === side ? [`● ${getShortDownDistance(situation.downDistance) ?? ''}`.trim()] : [];
+  }
+
   if (isUpcomingGame(game)) {
     return team.record ? [team.record] : [];
   }
@@ -119,10 +127,34 @@ export function getTvLine(game: NhlGame): string | null {
   return networks.length ? [t.tv, ...networks].join(SEPARATOR) : null;
 }
 
+/** "3rd & 4 at KC 35" -> "3rd & 4". */
+function getShortDownDistance(downDistance: string | undefined): string | null {
+  return downDistance?.split(/\s+at\s+/i)[0]?.trim() || null;
+}
+
+/** Football, live: "3rd & 4 at KC 35 • RED ZONE" for the stacked footer. */
+export function getFootballLine(game: NhlGame): string | null {
+  const situation = game.football;
+
+  if (!isFootballSport(game.sport) || !isLiveGame(game) || !situation?.downDistance) {
+    return null;
+  }
+
+  return [situation.downDistance, situation.redZone ? t.redZone : null].filter(Boolean).join(SEPARATOR);
+}
+
 /** One-line compact fallback when there is no series or situation to show. */
 export function getCompactFacts(game: NhlGame): string | null {
   if (game.sport === 'soccer') {
     return null;
+  }
+
+  if (isFootballSport(game.sport) && isLiveGame(game)) {
+    // "● KC 3rd & 4"
+    const situation = game.football;
+    const team = situation?.possession === 'away' ? game.awayTeam : situation?.possession === 'home' ? game.homeTeam : null;
+    const down = getShortDownDistance(situation?.downDistance);
+    return team ? `● ${team.abbrev}${down ? ` ${down}` : ''}` : null;
   }
 
   const { awayTeam, homeTeam } = game;

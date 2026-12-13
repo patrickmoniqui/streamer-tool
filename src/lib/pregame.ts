@@ -22,7 +22,7 @@ export function isAwaitingPuckDrop(game: NhlGame, now: number): boolean {
     return Number.isFinite(startMs) && now >= startMs && now - startMs < STARTING_SOON_WINDOW_MS;
   }
 
-  if (!isLiveGame(game) || game.sport === 'soccer') return false;
+  if (!isLiveGame(game) || (game.sport && game.sport !== 'nhl')) return false;
   const clock = game.clock;
   const period = game.periodDescriptor?.number ?? 1;
   return (

@@ -1,6 +1,7 @@
 import { isFinalGame, isLiveGame } from './gameSelection';
 import type { NhlGame } from './types';
 import { LOCALE, t } from './i18n';
+import { isFootballSport } from './sports';
 
 const UPCOMING_COUNTDOWN_WINDOW_MS = 24 * 60 * 60 * 1_000;
 
@@ -74,6 +75,11 @@ export function formatPeriodLabel(game: NhlGame): string {
     }
 
     return descriptor.number === 1 || descriptor.number === 2 ? t.half(descriptor.number) : '';
+  }
+
+  if (isFootballSport(game.sport)) {
+    // Quarters 1-4, then overtime periods (college can go to 2OT, 3OT...).
+    return descriptor.number > 4 ? t.ot(descriptor.number - 4) : t.quarter(descriptor.number);
   }
 
   if (descriptor.periodType === 'SO') {
@@ -150,6 +156,11 @@ export function getStatusBadge(game: NhlGame): string {
     const clock = game.clock;
 
     if (clock?.inIntermission) {
+      if (isFootballSport(game.sport)) {
+        // Short breaks between quarters still read as live; halftime gets its badge.
+        return game.periodDescriptor?.number === 2 ? t.halfTime : t.live;
+      }
+
       return t.intermissionShort;
     }
 
@@ -189,6 +200,20 @@ export function getStatusDetail(
 
       if (game.statusDetail) {
         return game.statusDetail.toUpperCase();
+      }
+
+      return period || t.inProgress;
+    }
+
+    if (isFootballSport(game.sport)) {
+      const quarter = game.periodDescriptor?.number ?? 0;
+
+      if (clock?.inIntermission) {
+        return quarter === 2 ? t.halftimeLong : quarter >= 1 && quarter <= 4 ? t.endOfQuarter(quarter) : period;
+      }
+
+      if (showClock && clock?.timeRemaining) {
+        return period ? `${period} • ${clock.timeRemaining}` : clock.timeRemaining;
       }
 
       return period || t.inProgress;

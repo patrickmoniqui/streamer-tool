@@ -29,6 +29,7 @@ import {
   normalizeChannel,
   parseConfig,
 } from '../lib/urlState';
+import { NFL_SELECTABLE_TEAMS, isFootballSport } from '../lib/sports';
 import type { NhlGame, OverlayConfig } from '../lib/types';
 
 const SELECTABLE_NHL_TEAMS = NHL_TEAMS.filter((team) => team.abbrev !== 'AUTO');
@@ -84,7 +85,15 @@ function saveChannel(channel: string | undefined): void {
   }
 }
 
-function buildSoccerTeams(games: NhlGame[]): SelectableTeam[] {
+/** College names: "Ohio State Buckeyes" (the place line may carry a poll rank, "#5 Ohio State"). */
+function getFootballTeamName(team: NhlGame['awayTeam']): string {
+  const place = team.placeName?.default?.replace(/^#\d+\s+/, '') ?? '';
+  const nickname = team.commonName?.default ?? '';
+  return [place, nickname].filter(Boolean).join(' ') || team.abbrev;
+}
+
+/** Teams in the current feed (soccer, college football, UFL). */
+function buildFeedTeams(games: NhlGame[]): SelectableTeam[] {
   const teamsByAbbrev = new Map<string, SelectableTeam>();
 
   for (const game of games) {
@@ -92,7 +101,7 @@ function buildSoccerTeams(games: NhlGame[]): SelectableTeam[] {
       if (!teamsByAbbrev.has(team.abbrev)) {
         teamsByAbbrev.set(team.abbrev, {
           abbrev: team.abbrev,
-          name: getGameTeamName(team),
+          name: isFootballSport(game.sport) ? getFootballTeamName(team) : getGameTeamName(team),
           logo: getGameTeamLogo(team),
         });
       }
@@ -173,7 +182,9 @@ export function SettingsPage() {
   const selectableTeams =
     config.sport === 'nhl'
       ? SELECTABLE_NHL_TEAMS
-      : buildSoccerTeams(data.games);
+      : config.sport === 'nfl'
+        ? NFL_SELECTABLE_TEAMS
+        : buildFeedTeams(data.games);
   const selectableTeamByAbbrev: Map<string, SelectableTeam> = new Map(
     selectableTeams.map((team) => [team.abbrev, team]),
   );
@@ -600,6 +611,13 @@ export function SettingsPage() {
                 {config.sport === 'soccer' && !selectableTeams.length ? (
                   <p className="team-picker-copy">
                     Soccer teams appear here when the current feed has games.
+                  </p>
+                ) : null}
+                {config.sport === 'ncaaf' || config.sport === 'ufl' ? (
+                  <p className="team-picker-copy">
+                    {selectableTeams.length
+                      ? 'Teams playing this week. Off this week? Pick Auto, or come back when your team has a game.'
+                      : 'Teams appear here when the league has games this week.'}
                   </p>
                 ) : null}
                 <div className="team-picker-grid">

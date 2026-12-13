@@ -12,6 +12,8 @@ export interface GoalFlashState {
   homeScore?: number;
   /** Settings/debug flash: show a recent or sample scorer. */
   preview?: boolean;
+  /** Headline instead of "GOAL!", e.g. "TOUCHDOWN!" in football. */
+  label?: string;
   scorer?: GoalEvent;
 }
 
@@ -192,7 +194,7 @@ export function GoalFlash({
           ))}
         </div>
         <div className="goal-flash-content">
-          <div className="goal-flash-kicker">{t.goal}</div>
+          <div className="goal-flash-kicker">{goalFlash.label ?? t.goal}</div>
           <div className="goal-flash-team">
             <LogoMark goalFlash={goalFlash} className="goal-flash-logo" />
             <span className="goal-flash-abbrev">{goalFlash.team.abbrev}</span>

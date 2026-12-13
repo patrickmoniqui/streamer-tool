@@ -3,6 +3,26 @@ export { DancefloorRoom } from './dancefloor/object';
 const NHL_API_BASE = 'https://api-web.nhle.com/v1';
 const ESPN_SOCCER_SCOREBOARD_URL =
   'https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard';
+const ESPN_FOOTBALL_BASE = 'https://site.api.espn.com/apis/site/v2/sports/football';
+// Each football league is its own sport in the app: team codes repeat across leagues (MIA).
+// ESPN's scoreboard with no date gives the league's current week, which is what a weekly sport needs.
+const FOOTBALL_LEAGUES = {
+  nfl: { path: 'nfl', label: 'NFL', query: '' },
+  // groups=80 is every FBS game; without it ESPN lists only games with ranked teams.
+  ncaaf: { path: 'college-football', label: 'NCAAF', query: 'groups=80&limit=300' },
+  ufl: { path: 'ufl', label: 'UFL', query: '' },
+} as const;
+type FootballSport = keyof typeof FOOTBALL_LEAGUES;
+const FOOTBALL_SPORTS = Object.keys(FOOTBALL_LEAGUES) as FootballSport[];
+
+function isFootballSport(value: unknown): value is FootballSport {
+  return typeof value === 'string' && Object.hasOwn(FOOTBALL_LEAGUES, value);
+}
+
+function footballScoreboardUrl(sport: FootballSport): string {
+  const league = FOOTBALL_LEAGUES[sport];
+  return `${ESPN_FOOTBALL_BASE}/${league.path}/scoreboard${league.query ? `?${league.query}` : ''}`;
+}
 const TWITCH_AUTHORIZE_URL = 'https://id.twitch.tv/oauth2/authorize';
 const TWITCH_TOKEN_URL = 'https://id.twitch.tv/oauth2/token';
 const TWITCH_VALIDATE_URL = 'https://id.twitch.tv/oauth2/validate';
@@ -137,11 +157,12 @@ interface NormalizedTeamRecord {
   placeName?: NormalizedNamedValue;
   logo?: string;
   darkLogo?: string;
+  record?: string;
 }
 
 interface NormalizedGame {
   id: number;
-  sport: 'soccer';
+  sport: 'soccer' | FootballSport;
   leagueName?: string;
   statusDetail?: string;
   season: number;
@@ -162,6 +183,43 @@ interface NormalizedGame {
     periodType: string;
     maxRegulationPeriods?: number;
   };
+  tvBroadcasts?: Array<{ market: string; network: string }>;
+  /** Football: who has the ball and the down, e.g. "3rd & 4 at KC 35". */
+  football?: {
+    possession?: 'away' | 'home';
+    downDistance?: string;
+    redZone?: boolean;
+  };
+}
+
+interface EspnFootballScoreboard {
+  events?: EspnFootballEvent[];
+}
+
+interface EspnFootballEvent {
+  id?: string;
+  date?: string;
+  name?: string;
+  season?: { year?: number; type?: number };
+  status?: EspnSoccerEvent['status'];
+  competitions?: Array<{
+    status?: EspnSoccerEvent['status'];
+    notes?: Array<{ headline?: string }>;
+    broadcasts?: Array<{ market?: string; names?: string[] }>;
+    situation?: {
+      possession?: string;
+      downDistanceText?: string;
+      shortDownDistanceText?: string;
+      isRedZone?: boolean;
+    };
+    competitors?: Array<
+      EspnSoccerCompetitor & {
+        records?: Array<{ type?: string; summary?: string }>;
+        curatedRank?: { current?: number };
+        team?: EspnSoccerCompetitor['team'] & { logoDark?: string };
+      }
+    >;
+  }>;
 }
 
 interface EspnSoccerScoreboard {
@@ -244,7 +302,7 @@ interface TwitchGateGrant {
 }
 
 interface GameScoreProfileConfig {
-  sport: 'nhl' | 'soccer';
+  sport: 'nhl' | 'soccer' | FootballSport;
   mode: 'auto' | 'manual';
   style: 'broadcast' | 'classic' | 'minimal' | 'arena';
   layout: 'compact' | 'stacked';
@@ -728,7 +786,7 @@ async function getAnalyticsTableColumns(db: D1Database): Promise<Set<string>> {
   );
 }
 
-const ANALYTICS_SPORTS = new Set(['nhl', 'soccer']);
+const ANALYTICS_SPORTS = new Set<string>(['nhl', 'soccer', ...FOOTBALL_SPORTS]);
 const PAGE_URL_MAX_LENGTH = 1000;
 // Query parameters that grant access; never stored.
 const PAGE_URL_SECRET_PARAMS = ['unlock', 'token', 'access_token', 'code', 'key'];
@@ -1195,6 +1253,225 @@ async function buildSoccerProxyResponse(
     : `{"currentDate":${JSON.stringify(currentDate)},"prevDate":${JSON.stringify(previousDate)},"nextDate":${JSON.stringify(nextDate)},"games":${gamesJson}}`;
   const headers = mergeProxyHeaders(new Response(), pathname);
   headers.set('Content-Type', 'application/json');
+
+  if (result.stale) {
+    headers.set('X-Upstream-Stale', '1');
+  }
+
+  return new Response(body, { status: 200, headers });
+}
+
+// ---- Football (NFL, college, UFL) from ESPN ----
+
+const FOOTBALL_FRESH_SECONDS = 15;
+const FOOTBALL_STALE_SECONDS = 15 * 60;
+const FOOTBALL_CACHE_ORIGIN = 'https://football-games.internal';
+
+function footballCacheKey(sport: FootballSport, suffix = ''): Request {
+  return new Request(`${FOOTBALL_CACHE_ORIGIN}/${sport}${suffix}`, { method: 'GET' });
+}
+
+function normalizeFootballTeam(
+  competitor: NonNullable<NonNullable<EspnFootballEvent['competitions']>[number]['competitors']>[number] | undefined,
+): NormalizedTeamRecord {
+  const team = competitor?.team ?? {};
+  const location = team.location?.trim() || '';
+  const nickname = team.name?.trim() || team.shortDisplayName?.trim() || team.displayName?.trim() || 'TBD';
+  const abbrev =
+    team.abbreviation?.trim().toUpperCase() || nickname.slice(0, 3).toUpperCase();
+  const rawId = Number(team.id);
+  const logo = team.logo || team.logos?.find((candidate) => candidate.href)?.href;
+  const record = competitor?.records?.find((entry) => entry.type === 'total')?.summary?.trim();
+  const rank = competitor?.curatedRank?.current;
+
+  return {
+    id: Number.isFinite(rawId) ? rawId : hashString(`${location} ${nickname}`),
+    abbrev,
+    score: Number(competitor?.score ?? 0) || 0,
+    commonName: { default: nickname },
+    // College polls: "#5 Ohio State".
+    placeName: { default: `${rank && rank <= 25 ? `#${rank} ` : ''}${location || nickname}` },
+    logo,
+    darkLogo: team.logoDark || logo,
+    record: record || undefined,
+  };
+}
+
+function normalizeFootballEvent(event: EspnFootballEvent, sport: FootballSport): NormalizedGame | null {
+  const competition = event.competitions?.[0];
+  const competitors = competition?.competitors ?? [];
+  const status = event.status ?? competition?.status;
+  const awayCompetitor = competitors.find((competitor) => competitor.homeAway === 'away');
+  const homeCompetitor = competitors.find((competitor) => competitor.homeAway === 'home');
+
+  if (!awayCompetitor || !homeCompetitor || !event.date) {
+    return null;
+  }
+
+  const eventId = Number(event.id);
+  const gameState = normalizeSoccerGameState(status);
+  const statusName = status?.type?.name ?? '';
+  const period = status?.period ?? 0;
+  const clockSeconds = Number(status?.clock ?? 0);
+  // Halftime and the breaks between quarters.
+  const inBreak = statusName === 'STATUS_HALFTIME' || statusName === 'STATUS_END_PERIOD';
+  const situation = competition?.situation;
+  const possessionId = situation?.possession;
+  const possession =
+    possessionId && possessionId === awayCompetitor.team?.id
+      ? 'away'
+      : possessionId && possessionId === homeCompetitor.team?.id
+        ? 'home'
+        : undefined;
+  const downDistance = situation?.downDistanceText?.trim() || situation?.shortDownDistanceText?.trim();
+  const tvBroadcasts = (competition?.broadcasts ?? []).flatMap((broadcast) =>
+    (broadcast.names ?? []).map((network) => ({
+      market: broadcast.market === 'national' ? 'N' : broadcast.market ?? '',
+      network,
+    })),
+  );
+  const seasonType = event.season?.type ?? 2;
+
+  return {
+    id: Number.isFinite(eventId) ? eventId : hashString(event.name ?? event.date),
+    sport,
+    // Bowl games carry their name ("Rose Bowl"); other games show the league.
+    leagueName: competition?.notes?.[0]?.headline?.trim() || FOOTBALL_LEAGUES[sport].label,
+    // Upcoming games: ESPN's "12/15 - 5:30 PM EST" is US Eastern; the overlay shows the viewer's own time instead.
+    statusDetail:
+      gameState === 'PRE'
+        ? undefined
+        : status?.type?.shortDetail?.trim() || status?.type?.detail?.trim() || status?.type?.description?.trim(),
+    season: event.season?.year ?? new Date(event.date).getUTCFullYear(),
+    // ESPN: 1 preseason, 2 regular season, 3 postseason (the app treats 3 as playoffs).
+    gameType: seasonType === 3 ? 3 : seasonType === 1 ? 1 : 2,
+    gameState,
+    gameDate: formatIsoDate(new Date(event.date)),
+    startTimeUTC: event.date,
+    awayTeam: normalizeFootballTeam(awayCompetitor),
+    homeTeam: normalizeFootballTeam(homeCompetitor),
+    clock:
+      gameState === 'LIVE'
+        ? {
+            timeRemaining: inBreak && statusName === 'STATUS_HALFTIME' ? '' : status?.displayClock?.trim() ?? '',
+            secondsRemaining: Number.isFinite(clockSeconds) ? clockSeconds : 0,
+            // ESPN doesn't say whether the clock runs; football clocks stop often, so never tick it locally.
+            running: false,
+            inIntermission: inBreak,
+          }
+        : null,
+    periodDescriptor: period
+      ? { number: period, periodType: period > 4 ? 'OT' : 'REG', maxRegulationPeriods: 4 }
+      : undefined,
+    tvBroadcasts: tvBroadcasts.length ? tvBroadcasts : undefined,
+    football:
+      gameState === 'LIVE' && !inBreak && (possession || downDistance)
+        ? { possession, downDistance: downDistance || undefined, redZone: Boolean(situation?.isRedZone) }
+        : undefined,
+  };
+}
+
+async function refreshFootballGames(sport: FootballSport): Promise<SoccerGamesJson> {
+  let response: Response;
+
+  try {
+    response = await fetch(footballScoreboardUrl(sport), {
+      headers: { Accept: 'application/json' },
+      cf: { cacheEverything: true, cacheTtl: FOOTBALL_FRESH_SECONDS },
+    });
+  } catch (error) {
+    countRequest('upstream:football', 'network');
+    throw error;
+  }
+
+  countRequest('upstream:football', getUpstreamOutcome(response.status));
+
+  if (!response.ok) {
+    throw new Error(`Football scoreboard (${sport}) failed with ${response.status}`);
+  }
+
+  const payload = (await response.json()) as EspnFootballScoreboard;
+  const games = (payload.events ?? [])
+    .map((event) => normalizeFootballEvent(event, sport))
+    .filter((game): game is NormalizedGame => Boolean(game))
+    .sort((a, b) => a.startTimeUTC.localeCompare(b.startTimeUTC));
+  const gamesJson = JSON.stringify(games);
+  await caches.default.put(
+    footballCacheKey(sport),
+    new Response(gamesJson, {
+      headers: {
+        'Content-Type': 'application/json',
+        'Cache-Control': `public, max-age=${FOOTBALL_STALE_SECONDS}`,
+        'X-Fetched-At': String(Date.now()),
+        'X-Game-Count': String(games.length),
+      },
+    }),
+  );
+  return { gamesJson, gameCount: games.length, stale: false };
+}
+
+/** Same caching as soccer: ESPN is parsed at most once per FOOTBALL_FRESH_SECONDS per league and data centre. */
+async function getFootballGamesJson(sport: FootballSport, ctx: ExecutionContext): Promise<SoccerGamesJson> {
+  const cache = caches.default;
+  const cached = await cache.match(footballCacheKey(sport));
+
+  if (!cached) {
+    return refreshFootballGames(sport);
+  }
+
+  const fetchedAt = Number(cached.headers.get('X-Fetched-At')) || 0;
+  const gamesJson = await cached.text();
+  const gameCount = Number(cached.headers.get('X-Game-Count')) || 0;
+
+  if (Date.now() - fetchedAt < FOOTBALL_FRESH_SECONDS * 1000) {
+    return { gamesJson, gameCount, stale: false };
+  }
+
+  const lockKey = footballCacheKey(sport, '/refreshing');
+
+  if (!(await cache.match(lockKey))) {
+    await cache.put(
+      lockKey,
+      new Response('1', { headers: { 'Cache-Control': `public, max-age=${FOOTBALL_FRESH_SECONDS}` } }),
+    );
+    ctx.waitUntil(refreshFootballGames(sport).catch(() => undefined));
+  }
+
+  return { gamesJson, gameCount, stale: Date.now() - fetchedAt > FOOTBALL_FRESH_SECONDS * 4 * 1000 };
+}
+
+/**
+ * /<league>/score/<any> and /<league>/schedule/<any>: both answer with the league's current
+ * week (football is weekly), so the overlay sees Sunday's game all week. No prevDate is sent:
+ * the week already holds this week's finals.
+ */
+async function buildFootballProxyResponse(
+  ctx: ExecutionContext,
+  pathname: string,
+  sport: FootballSport,
+  isSchedule: boolean,
+): Promise<Response> {
+  let result: SoccerGamesJson;
+
+  try {
+    result = await getFootballGamesJson(sport, ctx);
+  } catch {
+    const headers = mergeProxyHeaders(new Response(), pathname);
+    headers.set('Retry-After', String(FOOTBALL_FRESH_SECONDS));
+    return new Response(JSON.stringify({ error: 'Football data temporarily unavailable' }), { status: 503, headers });
+  }
+
+  const today = new Date();
+  const currentDate = formatIsoDate(today);
+  const { gamesJson, gameCount } = result;
+  const body = isSchedule
+    ? `{"gameWeek":[{"date":${JSON.stringify(currentDate)},"dayAbbrev":${JSON.stringify(
+        new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' }).format(today),
+      )},"numberOfGames":${gameCount},"games":${gamesJson}}]}`
+    : `{"currentDate":${JSON.stringify(currentDate)},"games":${gamesJson}}`;
+  const headers = mergeProxyHeaders(new Response(), pathname);
+  headers.set('Content-Type', 'application/json');
+  headers.set('Cache-Control', `public, max-age=${FOOTBALL_FRESH_SECONDS}`);
 
   if (result.stale) {
     headers.set('X-Upstream-Stale', '1');
@@ -2132,6 +2409,7 @@ function getRouteGroup(pathname: string): string {
   if (pathname.startsWith('/api/globe/profiles/')) return 'globe-profile';
   if (pathname.startsWith('/api/globe/')) return 'globe';
   if (pathname.startsWith('/api/soccer/')) return 'soccer';
+  if (/^\/api\/(?:nfl|ncaaf|ufl)\//.test(pathname)) return 'football';
   if (/^\/api\/(?:nhl\/)?(?:score|schedule)\//.test(pathname)) return 'nhl';
   return 'other';
 }
@@ -2315,6 +2593,7 @@ async function runHealthChecks(env: Env, db: D1Database, now: number) {
     ],
     ['nhl', () => probeUrl(`${NHL_API_BASE}/score/now`)],
     ['soccer', () => probeUrl(env.SOCCER_SCOREBOARD_URL?.trim() || ESPN_SOCCER_SCOREBOARD_URL)],
+    ['football', () => probeUrl(footballScoreboardUrl('nfl'))],
     // Without a token Twitch answers 401: that still proves it is reachable.
     ['twitch', () => probeUrl(TWITCH_VALIDATE_URL, (status) => status < 500)],
   ];
@@ -4881,6 +5160,19 @@ async function proxyRequest(request: Request, env: Env, ctx: ExecutionContext): 
     return buildSoccerProxyResponse(env, ctx, pathname);
   }
 
+  const footballMatch = pathname.match(/^\/(nfl|ncaaf|ufl)\/(score|schedule)\/[^/]+$/);
+
+  if (footballMatch || /^\/(?:nfl|ncaaf|ufl)\//.test(pathname)) {
+    if (!footballMatch || !isFootballSport(footballMatch[1])) {
+      return new Response(JSON.stringify({ error: 'Not found' }), {
+        status: 404,
+        headers: buildPublicCorsHeaders(),
+      });
+    }
+
+    return buildFootballProxyResponse(ctx, pathname, footballMatch[1], footballMatch[2] === 'schedule');
+  }
+
   if (pathname.startsWith('/nhl/')) {
     pathname = pathname.replace(/^\/nhl/, '');
   }
@@ -5484,7 +5776,7 @@ function parseGameScoreProfileConfig(value: unknown): GameScoreProfileConfig | n
   const refreshSeconds = Number(config.refreshSeconds);
 
   if (
-    (sport !== 'nhl' && sport !== 'soccer') ||
+    (sport !== 'nhl' && sport !== 'soccer' && !isFootballSport(sport)) ||
     (style !== 'broadcast' && style !== 'classic' && style !== 'minimal' && style !== 'arena') ||
     (layout !== 'compact' && layout !== 'stacked') ||
     (goalAnimation !== 'logo-storm' && goalAnimation !== 'jumbotron' && goalAnimation !== 'logo-rain') ||

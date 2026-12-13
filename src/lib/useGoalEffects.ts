@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { isLiveGame } from './gameSelection';
+import { t } from './i18n';
+import { isFootballSport } from './sports';
 import type { GoalFlashState } from '../components/GoalFlash';
 import type { GoalEvent, NhlGame } from './types';
 
@@ -56,7 +58,8 @@ export function findGoalScorer(
     return latestGoal;
   }
 
-  if (game?.sport === 'soccer') {
+  if (game?.sport && game.sport !== 'nhl') {
+    // Only the NHL feed names scorers; no sample card for other sports.
     return undefined;
   }
 
@@ -87,6 +90,21 @@ const GOAL_HORN_DURATION_MS = 3_000;
 
 type GoalHornCleanup = () => void;
 
+/**
+ * The flash headline for a score change. Football: 6+ points is a touchdown (with or
+ * without the extra point), 3-5 a field goal; extra points, two-point tries and safeties
+ * get no flash. Other sports keep the default "GOAL!" (undefined).
+ */
+export function getScoringFlashLabel(sport: NhlGame['sport'], points: number): string | null | undefined {
+  if (!isFootballSport(sport)) {
+    return undefined;
+  }
+
+  if (points >= 6) return t.touchdown;
+  if (points >= 3) return t.fieldGoal;
+  return null;
+}
+
 export function useGoalFlash(game: NhlGame | null): GoalFlashState | null {
   const [goalFlash, setGoalFlash] = useState<GoalFlashState | null>(null);
   const previousGameRef = useRef<NhlGame | null>(null);
@@ -107,7 +125,10 @@ export function useGoalFlash(game: NhlGame | null): GoalFlashState | null {
       const awayIncrease = nextAwayScore - previousAwayScore;
       const homeIncrease = nextHomeScore - previousHomeScore;
 
-      if (awayIncrease > 0 && homeIncrease <= 0) {
+      const awayLabel = getScoringFlashLabel(game.sport, awayIncrease);
+      const homeLabel = getScoringFlashLabel(game.sport, homeIncrease);
+
+      if (awayIncrease > 0 && homeIncrease <= 0 && awayLabel !== null) {
         setGoalFlash({
           key: Date.now(),
           gameId: game.id,
@@ -115,8 +136,9 @@ export function useGoalFlash(game: NhlGame | null): GoalFlashState | null {
           alignment: 'away',
           awayScore: nextAwayScore,
           homeScore: nextHomeScore,
+          label: awayLabel,
         });
-      } else if (homeIncrease > 0 && awayIncrease <= 0) {
+      } else if (homeIncrease > 0 && awayIncrease <= 0 && homeLabel !== null) {
         setGoalFlash({
           key: Date.now(),
           gameId: game.id,
@@ -124,6 +146,7 @@ export function useGoalFlash(game: NhlGame | null): GoalFlashState | null {
           alignment: 'home',
           awayScore: nextAwayScore,
           homeScore: nextHomeScore,
+          label: homeLabel,
         });
       }
     }

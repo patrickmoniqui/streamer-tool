@@ -9,7 +9,7 @@ import { isFinalGame, isLiveGame } from '../lib/gameSelection';
 import { useCreditReveal } from '../lib/useCreditReveal';
 import { ScorebugCreditWatermark } from './ScorebugCreditWatermark';
 import { GoalFlash, type GoalFlashState } from './GoalFlash';
-import { GOAL_FLASH_DURATION_MS, useGoalFlashWithScorer } from '../lib/useGoalEffects';
+import { GOAL_FLASH_DURATION_MS, getScoringFlashLabel, useGoalFlashWithScorer } from '../lib/useGoalEffects';
 import type { GoalAnimationStyle, NhlGame, OverlayLayout, OverlayStyle } from '../lib/types';
 
 interface MultiScoreboardCardProps {
@@ -232,6 +232,7 @@ export function MultiScoreboardCard({
           : previewGame.homeTeam,
       alignment: debugGoalFlash.alignment,
       preview: true,
+      label: getScoringFlashLabel(previewGame.sport, 7) ?? undefined,
     });
   }, [debugGoalFlash, games, primaryGame]);
 

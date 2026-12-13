@@ -15,6 +15,7 @@ import { isFinalGame, isLiveGame, isUpcomingGame } from '../lib/gameSelection';
 import { useCreditReveal } from '../lib/useCreditReveal';
 import {
   getCompactFacts,
+  getFootballLine,
   getCompactNextGame,
   getLastGoalLine,
   getNextGameLine,
@@ -35,6 +36,7 @@ import { GoalFlash, type GoalFlashState } from './GoalFlash';
 import {
   GOAL_FLASH_DURATION_MS,
   useGoalFlash,
+  getScoringFlashLabel,
   useGoalFlashWithScorer,
   useGoalHorn,
 } from '../lib/useGoalEffects';
@@ -383,7 +385,7 @@ export function ScoreboardCard({
   const nearPuckTime =
     !!game && isUpcomingGame(game) && Number.isFinite(startMs) && startMs - Date.now() <= PREGAME_PREFETCH_MS;
   const pregameStats = usePregameStats(
-    game && game.sport !== 'soccer' ? game.id : null,
+    game && (game.sport ?? 'nhl') === 'nhl' ? game.id : null,
     awaitingPuckDrop || nearPuckTime,
   );
   const [manualGoalFlash, setManualGoalFlash] = useState<GoalFlashState | null>(null);
@@ -400,6 +402,7 @@ export function ScoreboardCard({
         debugGoalFlash.alignment === 'away' ? game.awayTeam : game.homeTeam,
       alignment: debugGoalFlash.alignment,
       preview: true,
+      label: getScoringFlashLabel(game.sport, 7) ?? undefined,
     });
   }, [debugGoalFlash, game]);
 
@@ -457,7 +460,7 @@ export function ScoreboardCard({
   const activePenalty = activeGoalFlash ? null : samplePenalty ?? penaltyAlert;
 
   const footerLines = game
-    ? [getSeriesLine(game), getLastGoalLine(game), getTvLine(game), getNextGameLine(nextGame)].filter(
+    ? [getFootballLine(game), getSeriesLine(game), getLastGoalLine(game), getTvLine(game), getNextGameLine(nextGame)].filter(
         (line): line is string => Boolean(line),
       )
     : [];
