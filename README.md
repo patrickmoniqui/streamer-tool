@@ -2,7 +2,7 @@
 
 Free browser-source overlays for Twitch streamers. Set one up on a web page, copy its link into OBS, and go live.
 
-**Use them at [stream.keylight.ca](https://stream.keylight.ca).** You don't need to install anything, and Twitch sign-in is only needed for Globe Check-In and Dancefloor.
+**Use them at [stream.keylight.ca](https://stream.keylight.ca).** You don't need to install anything, and Twitch sign-in is only needed for Globe Check-In.
 
 ## The tools
 
@@ -32,11 +32,7 @@ A spinning 3D globe that fills up as viewers type `!checkin <city>` in your Twit
 
 <img src="docs/images/globe.png" alt="3D globe with viewer names pinned on Montréal, Toronto, Vancouver, New York, Mexico City, São Paulo and Europe, and the countries they're in highlighted" width="420">
 
-### Dancefloor
-
-Turns channel point rewards, Bits, subscriptions and gift subs into dancing stick figures that wear the viewer's Twitch avatar. Each trigger has its own dance time, with a queue when the floor is full. Connect at [stream.keylight.ca/dancefloor](https://stream.keylight.ca/dancefloor/). Your overlay keeps listening for Twitch events after you close the settings page.
-
-The screenshots use real games; the globe's viewer names are made up. All three tools are experimental. Feedback and bug reports are welcome in [Issues](../../issues).
+The screenshots use real games; the globe's viewer names are made up. Both tools are experimental. Feedback and bug reports are welcome in [Issues](../../issues).
 
 ## Where the data comes from
 
@@ -56,7 +52,7 @@ The tools collect as little as they need to work and to fix problems:
 - **No account is needed** for Game Score. Its links carry a random install ID so that loads from the same setup can be counted together. It isn't tied to your name.
 - **Usage and error data:** which tool and settings are in use, the app version, errors the overlay hit, and approximate location (country, region, city), internet provider and browser type, as reported by Cloudflare. If you type your Twitch channel in setup, it's stored with your overlay.
 - **IP addresses aren't stored.** For debugging, only a shortened network prefix (the first three parts of an IPv4 address, or the first three groups of an IPv6 one) is kept, as a keyed hash that only the site's admin page shows. Cloudflare keeps a 1% sample of request logs for 7 days, and the admin can look those up when debugging.
-- **Twitch sign-in** stays in your browser tab and is never put in OBS links. For Dancefloor's background listener, the Twitch token is stored encrypted on the server until you disconnect.
+- **Twitch sign-in** stays in your browser tab and is never put in OBS links. Dancefloor, a tool still in development, stores its Twitch token encrypted on the server until you disconnect.
 - **Globe check-ins** store the viewer's Twitch name and the place they typed, until the streamer clears them.
 
 ## For developers
@@ -78,7 +74,7 @@ npm run dev   # Worker on :8787 and the app on http://localhost:5173
 
 - [Running and deploying your own copy](docs/self-hosting.md): setup, configuration, secrets, sports routes, admin page
 - [Globe Check-In internals](docs/globe.md)
-- [Dancefloor internals](docs/dancefloor.md)
+- [Dancefloor internals](docs/dancefloor.md) (in development, not listed on the site yet)
 
 ## Credits
 
