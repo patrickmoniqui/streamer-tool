@@ -146,12 +146,18 @@ function VersionCell({ user }: { user: AdminUser }) {
   );
 }
 
+/** The hashed network blocks an install was seen on: where the overlay runs, then where it was set up. */
+function networkKeys(user: AdminUser): string[] {
+  return [...new Set([user.overlay?.networkKey, user.setup?.networkKey].filter((key): key is string => Boolean(key)))];
+}
+
 function searchText(user: AdminUser): string {
   const settings = user.settings;
   return [
     user.channel,
     user.installId,
     user.id,
+    ...networkKeys(user),
     ...[user.overlay, user.setup].flatMap((place) =>
       place ? [place.city, place.region, place.country, place.country ? countryName(place.country) : null, place.browser, place.platform, place.network] : [],
     ),
@@ -419,6 +425,20 @@ export function UsersSection({
                           <code className="ops-user-sub" title={user.installId ?? user.id}>
                             {(user.installId ?? user.id).slice(0, 12)}
                           </code>
+                          {networkKeys(user).map((key) => (
+                            <button
+                              key={key}
+                              type="button"
+                              className="ops-network-badge"
+                              title="Hashed IP (/24 or /48). Click to show every install with the same hash."
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                setQuery(key);
+                              }}
+                            >
+                              IP {key}
+                            </button>
+                          ))}
                         </td>
                         <td>
                           {user.live.length ? (
@@ -497,6 +517,15 @@ export function UsersSection({
                                         .join(' · ')}
                                     </span>
                                     <span className="ops-user-sub">Recorded {formatAge(settings.at, now)}</span>
+                                  </>
+                                ) : null}
+                              </Detail>
+                              <Detail label="IP (shortened, hashed)">
+                                {networkKeys(user).length ? (
+                                  <>
+                                    {networkKeys(user).map((key) => (
+                                      <code key={key} className="ops-user-sub">{key}</code>
+                                    ))}
                                   </>
                                 ) : null}
                               </Detail>

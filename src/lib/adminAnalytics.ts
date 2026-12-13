@@ -244,6 +244,11 @@ export interface UserPlace {
   /** App version and build number it ran (null before versions were recorded). */
   version?: string | null;
   build?: string | null;
+  /**
+   * Hashed network block (IPv4 /24, IPv6 /48), changes monthly. Equal keys mean the same
+   * neighbourhood of addresses, usually the same home; never the address itself.
+   */
+  networkKey?: string | null;
 }
 
 /** What an install's overlay runs, from its latest load (or the link it copied). */

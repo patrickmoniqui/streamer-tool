@@ -27,6 +27,90 @@ interface Env extends DancefloorEnv {
   DISCORD_ALERT_WEBHOOK_URL?: string;
   // Optional link to the admin page, added to alerts.
   ADMIN_DASHBOARD_URL?: string;
+  // Secret: keys the hashed network block (IPv4 /24, IPv6 /48) stored for admin grouping. Unset = none stored.
+  NETWORK_HASH_SECRET?: string;
+}
+
+let networkHashKey: { secret: string; key: Promise<CryptoKey> } | null = null;
+
+/**
+ * The network part of an address: IPv4 /24 ("v4:24.48.12") or IPv6 /48 ("v6:2607:fa49:1a2b").
+ * The rest of the address is dropped before anything is hashed or stored.
+ */
+function getIpNetworkPrefix(ip: string): string | null {
+  const v4 = ip.match(/^(?:::ffff:)?(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.\d{1,3}$/i);
+
+  if (v4) {
+    return `v4:${v4[1]}.${v4[2]}.${v4[3]}`;
+  }
+
+  const address = ip.toLowerCase().split('%')[0];
+  const halves = address.split('::');
+
+  if (!address.includes(':') || halves.length > 2) {
+    return null;
+  }
+
+  const head = halves[0] ? halves[0].split(':') : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - head.length - tail.length;
+
+  if (halves.length === 2 ? missing < 1 : missing !== 0) {
+    return null;
+  }
+
+  const groups = [...head, ...Array<string>(missing).fill('0'), ...tail];
+
+  if (!groups.every((group) => /^[0-9a-f]{1,4}$/.test(group))) {
+    return null;
+  }
+
+  return `v6:${groups.slice(0, 3).map((group) => parseInt(group, 16).toString(16)).join(':')}`;
+}
+
+/**
+ * A short key shared by requests from the same network block in the same month, so the
+ * admin Users table can group installs (OBS and the setup browser, or a reinstall).
+ * HMAC with a secret: the key can't be turned back into an address. It changes each
+ * month, so installs can't be linked across months by it. Admin-only.
+ */
+async function getNetworkKey(request: Request, env: Env, now: number): Promise<string | null> {
+  const secret = env.NETWORK_HASH_SECRET?.trim();
+  const ip = request.headers.get('CF-Connecting-IP')?.trim();
+  const prefix = ip ? getIpNetworkPrefix(ip) : null;
+
+  if (!secret || !prefix) {
+    return null;
+  }
+
+  try {
+    if (networkHashKey?.secret !== secret) {
+      networkHashKey = {
+        secret,
+        key: crypto.subtle.importKey(
+          'raw',
+          new TextEncoder().encode(secret),
+          { name: 'HMAC', hash: 'SHA-256' },
+          false,
+          ['sign'],
+        ),
+      };
+    }
+
+    const month = new Date(now).toISOString().slice(0, 7);
+    const signature = await crypto.subtle.sign(
+      'HMAC',
+      await networkHashKey.key,
+      new TextEncoder().encode(`${month}|${prefix}`),
+    );
+
+    return [...new Uint8Array(signature).slice(0, 8)]
+      .map((byte) => byte.toString(16).padStart(2, '0'))
+      .join('');
+  } catch {
+    networkHashKey = null;
+    return null;
+  }
 }
 
 interface NormalizedNamedValue {
@@ -653,6 +737,8 @@ const ANALYTICS_SETTING_COLUMNS: Array<[string, string]> = [
   ['goal_animation', 'TEXT'],
   ['muted', 'INTEGER'],
   ['page_url', 'TEXT'],
+  // Hashed network block, for grouping installs in the admin Users table.
+  ['network_key', 'TEXT'],
 ];
 
 async function ensureAnalyticsSettingColumns(db: D1Database, columns: Set<string>): Promise<Set<string>> {
@@ -1487,8 +1573,14 @@ async function handleAnalyticsEvent(
       insertBindings.push(analyticsEvent.platform);
     }
 
-    insertColumns.push('sport', 'goal_animation', 'muted', 'page_url');
-    insertBindings.push(analyticsEvent.sport, analyticsEvent.goalAnimation, analyticsEvent.muted, analyticsEvent.pageUrl);
+    insertColumns.push('sport', 'goal_animation', 'muted', 'page_url', 'network_key');
+    insertBindings.push(
+      analyticsEvent.sport,
+      analyticsEvent.goalAnimation,
+      analyticsEvent.muted,
+      analyticsEvent.pageUrl,
+      await getNetworkKey(request, env, analyticsEvent.recordedAt),
+    );
 
     const placeholders = insertColumns.map(() => '?').join(', ');
 
@@ -1575,6 +1667,8 @@ async function ensureOverlayPresenceSchema(db: D1Database): Promise<void> {
     // The build the overlay runs (it updates itself after deploys).
     ['app_version', 'TEXT'],
     ['build_number', 'TEXT'],
+    // Hashed network block, for grouping installs in the admin Users table.
+    ['network_key', 'TEXT'],
   ].filter(([name]) => !existing.has(name));
 
   for (const [name, definition] of additions) {
@@ -1722,8 +1816,8 @@ async function handleOverlayHeartbeat(
             INSERT INTO overlay_presence (
               instance_id, overlay, owner_key, channel, install_id, started_at, last_seen,
               issue_count, last_issue, last_issue_at, country, region, city, platform, browser, page_url,
-              app_version, build_number
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              app_version, build_number, network_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(instance_id) DO UPDATE SET
               overlay = excluded.overlay,
               owner_key = excluded.owner_key,
@@ -1740,7 +1834,8 @@ async function handleOverlayHeartbeat(
               browser = excluded.browser,
               page_url = COALESCE(excluded.page_url, overlay_presence.page_url),
               app_version = COALESCE(excluded.app_version, overlay_presence.app_version),
-              build_number = COALESCE(excluded.build_number, overlay_presence.build_number)
+              build_number = COALESCE(excluded.build_number, overlay_presence.build_number),
+              network_key = COALESCE(excluded.network_key, overlay_presence.network_key)
           `,
         )
         .bind(
@@ -1762,6 +1857,7 @@ async function handleOverlayHeartbeat(
           normalizePageUrl(payload.url),
           getOptionalString(payload.appVersion, null, 32),
           getOptionalString(payload.buildNumber, null, 32),
+          await getNetworkKey(request, env, now),
         )
         .run();
     }
@@ -3515,6 +3611,7 @@ async function handleAnalyticsUsers(request: Request, env: Env): Promise<Respons
       'page_url',
       'app_version',
       'build_number',
+      'network_key',
     ]
       .map(col)
       .join(', ');
@@ -3555,7 +3652,7 @@ async function handleAnalyticsUsers(request: Request, env: Env): Promise<Respons
         `
           SELECT instance_id, overlay, owner_key, channel, install_id, started_at, last_seen,
             issue_count, last_issue, last_issue_at, country, region, city, platform, browser, page_url,
-            app_version, build_number
+            app_version, build_number, network_key
           FROM overlay_presence
           ORDER BY last_seen DESC
           LIMIT ${USERS_LIMIT}
@@ -3578,6 +3675,7 @@ async function handleAnalyticsUsers(request: Request, env: Env): Promise<Respons
             url: text(row.page_url),
             version: text(row.app_version),
             build: text(row.build_number),
+            networkKey: text(row.network_key),
           }
         : null;
     const flag = (value: unknown) => (value === null || value === undefined ? null : getCount(value) === 1);
@@ -3680,6 +3778,7 @@ async function handleAnalyticsUsers(request: Request, env: Env): Promise<Respons
           url: text(row.page_url) ?? user.overlay?.url ?? null,
           version: text(row.app_version) ?? user.overlay?.version ?? null,
           build: text(row.build_number) ?? user.overlay?.build ?? null,
+          networkKey: text(row.network_key) ?? user.overlay?.networkKey ?? null,
         };
       }
 

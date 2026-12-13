@@ -952,6 +952,26 @@ code.ops-user-sub {
   font-size: 0.75rem;
 }
 
+/* "Network A · 3 installs": click to filter the table to that network block. */
+.ops-network-badge {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 1px 8px;
+  border: 1px solid var(--muted);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.75rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ops-network-badge:hover,
+.ops-network-badge:focus-visible {
+  border-color: var(--text);
+}
+
 .ops-user-live {
   display: inline-flex;
   align-items: center;
