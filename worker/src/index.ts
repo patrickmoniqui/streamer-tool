@@ -7,10 +7,11 @@ const ESPN_FOOTBALL_BASE = 'https://site.api.espn.com/apis/site/v2/sports/footba
 // Each football league is its own sport in the app: team codes repeat across leagues (MIA).
 // ESPN's scoreboard with no date gives the league's current week, which is what a weekly sport needs.
 const FOOTBALL_LEAGUES = {
-  nfl: { path: 'nfl', label: 'NFL', query: '' },
+  nfl: { path: 'nfl', label: 'NFL', query: '', freshSeconds: 5 },
   // groups=80 is every FBS game; without it ESPN lists only games with ranked teams.
-  ncaaf: { path: 'college-football', label: 'NCAAF', query: 'groups=80&limit=300' },
-  ufl: { path: 'ufl', label: 'UFL', query: '' },
+  // ~800 KB to parse (vs ~180 KB for the NFL), so refreshed less often to stay in the CPU budget.
+  ncaaf: { path: 'college-football', label: 'NCAAF', query: 'groups=80&limit=300', freshSeconds: 10 },
+  ufl: { path: 'ufl', label: 'UFL', query: '', freshSeconds: 5 },
 } as const;
 type FootballSport = keyof typeof FOOTBALL_LEAGUES;
 const FOOTBALL_SPORTS = Object.keys(FOOTBALL_LEAGUES) as FootballSport[];
@@ -1263,7 +1264,17 @@ async function buildSoccerProxyResponse(
 
 // ---- Football (NFL, college, UFL) from ESPN ----
 
-const FOOTBALL_FRESH_SECONDS = 15;
+/**
+ * Delay budget (live scores ~5-10 s behind ESPN for the NFL): ESPN response cached at the
+ * edge for 3 s, normalized list fresh for the league's freshSeconds, browsers keep ours 2 s,
+ * and live overlays poll every 3 s.
+ */
+const FOOTBALL_UPSTREAM_CACHE_SECONDS = 3;
+const FOOTBALL_BROWSER_CACHE_SECONDS = 2;
+
+function footballFreshSeconds(sport: FootballSport): number {
+  return FOOTBALL_LEAGUES[sport].freshSeconds;
+}
 const FOOTBALL_STALE_SECONDS = 15 * 60;
 const FOOTBALL_CACHE_ORIGIN = 'https://football-games.internal';
 
@@ -1377,7 +1388,7 @@ async function refreshFootballGames(sport: FootballSport): Promise<SoccerGamesJs
   try {
     response = await fetch(footballScoreboardUrl(sport), {
       headers: { Accept: 'application/json' },
-      cf: { cacheEverything: true, cacheTtl: FOOTBALL_FRESH_SECONDS },
+      cf: { cacheEverything: true, cacheTtl: FOOTBALL_UPSTREAM_CACHE_SECONDS },
     });
   } catch (error) {
     countRequest('upstream:football', 'network');
@@ -1410,7 +1421,7 @@ async function refreshFootballGames(sport: FootballSport): Promise<SoccerGamesJs
   return { gamesJson, gameCount: games.length, stale: false };
 }
 
-/** Same caching as soccer: ESPN is parsed at most once per FOOTBALL_FRESH_SECONDS per league and data centre. */
+/** Same caching as soccer: ESPN is parsed at most once per league's freshSeconds per data centre. */
 async function getFootballGamesJson(sport: FootballSport, ctx: ExecutionContext): Promise<SoccerGamesJson> {
   const cache = caches.default;
   const cached = await cache.match(footballCacheKey(sport));
@@ -1423,7 +1434,9 @@ async function getFootballGamesJson(sport: FootballSport, ctx: ExecutionContext)
   const gamesJson = await cached.text();
   const gameCount = Number(cached.headers.get('X-Game-Count')) || 0;
 
-  if (Date.now() - fetchedAt < FOOTBALL_FRESH_SECONDS * 1000) {
+  const freshSeconds = footballFreshSeconds(sport);
+
+  if (Date.now() - fetchedAt < freshSeconds * 1000) {
     return { gamesJson, gameCount, stale: false };
   }
 
@@ -1432,12 +1445,12 @@ async function getFootballGamesJson(sport: FootballSport, ctx: ExecutionContext)
   if (!(await cache.match(lockKey))) {
     await cache.put(
       lockKey,
-      new Response('1', { headers: { 'Cache-Control': `public, max-age=${FOOTBALL_FRESH_SECONDS}` } }),
+      new Response('1', { headers: { 'Cache-Control': `public, max-age=${freshSeconds}` } }),
     );
     ctx.waitUntil(refreshFootballGames(sport).catch(() => undefined));
   }
 
-  return { gamesJson, gameCount, stale: Date.now() - fetchedAt > FOOTBALL_FRESH_SECONDS * 4 * 1000 };
+  return { gamesJson, gameCount, stale: Date.now() - fetchedAt > Math.max(30, freshSeconds * 4) * 1000 };
 }
 
 /**
@@ -1457,7 +1470,7 @@ async function buildFootballProxyResponse(
     result = await getFootballGamesJson(sport, ctx);
   } catch {
     const headers = mergeProxyHeaders(new Response(), pathname);
-    headers.set('Retry-After', String(FOOTBALL_FRESH_SECONDS));
+    headers.set('Retry-After', String(footballFreshSeconds(sport)));
     return new Response(JSON.stringify({ error: 'Football data temporarily unavailable' }), { status: 503, headers });
   }
 
@@ -1471,7 +1484,7 @@ async function buildFootballProxyResponse(
     : `{"currentDate":${JSON.stringify(currentDate)},"games":${gamesJson}}`;
   const headers = mergeProxyHeaders(new Response(), pathname);
   headers.set('Content-Type', 'application/json');
-  headers.set('Cache-Control', `public, max-age=${FOOTBALL_FRESH_SECONDS}`);
+  headers.set('Cache-Control', `public, max-age=${FOOTBALL_BROWSER_CACHE_SECONDS}`);
 
   if (result.stale) {
     headers.set('X-Upstream-Stale', '1');

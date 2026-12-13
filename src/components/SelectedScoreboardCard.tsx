@@ -4,7 +4,7 @@ import { ScoreboardCard } from './ScoreboardCard';
 import type { ReplayClipOptions } from './ReplayClip';
 import type { DataSnapshot, OverlayConfig, NhlGame } from '../lib/types';
 
-const COMPACT_GAME_ROTATION_MS = 60_000;
+const COMPACT_GAME_ROTATION_MS = 30_000;
 /** Compact bar: the old game scrolls up and out for this long, then the next one scrolls in (see styles.css). */
 const COMPACT_GAME_SCROLL_MS = 450;
 
