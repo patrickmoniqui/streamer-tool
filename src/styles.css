@@ -1820,6 +1820,27 @@ body.globe-transparent-shell {
   width: var(--scorebug-compact-min-width);
 }
 
+/* Switching games in the compact bar: the bar stays, the old score scrolls up and out and the next one comes up from the bottom. */
+.scoreboard-card.is-game-scrolling .scorebug-compact {
+  overflow: hidden;
+}
+
+.scoreboard-card.is-game-leaving .scorebug-compact > *,
+.scoreboard-card.is-game-arriving .scorebug-compact > * {
+  transition: transform 450ms cubic-bezier(0.4, 0, 0.2, 1), opacity 450ms ease;
+}
+
+.scoreboard-card.is-game-leaving .scorebug-compact > * {
+  transform: translateY(-100%);
+  opacity: 0;
+}
+
+.scoreboard-card.is-game-entering .scorebug-compact > * {
+  transform: translateY(100%);
+  opacity: 0;
+  transition: none;
+}
+
 .scorebug-compact {
   min-height: 66px;
   display: grid;
