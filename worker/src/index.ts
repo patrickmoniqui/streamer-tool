@@ -734,13 +734,19 @@ const PAGE_URL_MAX_LENGTH = 1000;
 const PAGE_URL_SECRET_PARAMS = ['unlock', 'token', 'access_token', 'code', 'key'];
 
 /** The page URL a client reported, for debugging: http(s) only, secrets dropped, capped. */
+/** Keeps only `#channel=<login>` (Globe links carry their channel there); drops anything else after #. */
+function keepChannelHash(hash: string): string {
+  const channel = new URLSearchParams(hash.replace(/^#/, '')).get('channel')?.trim().toLowerCase() ?? '';
+  return /^[a-z0-9_]{1,25}$/.test(channel) ? new URLSearchParams({ channel }).toString() : '';
+}
+
 function normalizePageUrl(value: unknown): string | null {
   if (typeof value !== 'string' || !value || value.length > 4000) return null;
   try {
     const url = new URL(value);
     if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
     for (const name of PAGE_URL_SECRET_PARAMS) url.searchParams.delete(name);
-    url.hash = '';
+    url.hash = keepChannelHash(url.hash);
     const text = url.toString();
     return text.length <= PAGE_URL_MAX_LENGTH ? text : null;
   } catch {
@@ -4010,11 +4016,16 @@ async function handleAnalyticsUserRequests(request: Request, env: Env): Promise<
   }
 
   const params = new URL(request.url).searchParams;
+  // An install ID, or for overlays without one (Globe links) the Twitch channel.
   const installId = getPresenceId(params.get('install'), 128);
+  const channelRaw = params.get('channel')?.trim().toLowerCase() ?? '';
+  const channel = !installId && /^[a-z0-9_]{1,25}$/.test(channelRaw) ? channelRaw : null;
 
-  if (!installId) {
-    return jsonResponse({ error: 'Missing or invalid install.' }, headers, 400);
+  if (!installId && !channel) {
+    return jsonResponse({ error: 'Missing or invalid install or channel.' }, headers, 400);
   }
+
+  const urlParam: [string, string] = installId ? ['install', installId] : ['channel', channel!];
 
   const hours = getInteger(params.get('hours'), LOGGED_REQUESTS_DEFAULT_HOURS, 1, LOGGED_REQUESTS_MAX_HOURS);
   const to = Date.now();
@@ -4027,15 +4038,20 @@ async function handleAnalyticsUserRequests(request: Request, env: Env): Promise<
     if (db) {
       await ensureAnalyticsSettingColumns(db, await getAnalyticsTableColumns(db));
       await ensureOverlayPresenceSchema(db);
+      // Analytics events carry install IDs only; live overlay rows carry the channel too.
       const [events, presence] = await db.batch<{ network_key: string | null }>([
         db
           .prepare(
             'SELECT DISTINCT network_key FROM analytics_events WHERE install_id = ? AND recorded_at >= ? AND network_key IS NOT NULL',
           )
-          .bind(installId, from),
+          .bind(installId ?? '', from),
         db
-          .prepare('SELECT DISTINCT network_key FROM overlay_presence WHERE install_id = ? AND network_key IS NOT NULL')
-          .bind(installId),
+          .prepare(
+            installId
+              ? 'SELECT DISTINCT network_key FROM overlay_presence WHERE install_id = ? AND network_key IS NOT NULL'
+              : 'SELECT DISTINCT network_key FROM overlay_presence WHERE channel = ? AND install_id IS NULL AND network_key IS NOT NULL',
+          )
+          .bind(installId ?? channel),
       ]);
 
       for (const row of [...(events.results ?? []), ...(presence.results ?? [])]) {
@@ -4049,17 +4065,25 @@ async function handleAnalyticsUserRequests(request: Request, env: Env): Promise<
       if (!found.has(key)) found.set(key, toLoggedRequest(event, matchedBy));
     };
 
-    // 1. Exact: heartbeats that carry this install in their URL.
+    // 1. Exact: heartbeats that carry this install (or channel) in their URL. "includes" also
+    // matches longer values (channel=dj_k in channel=dj_kueb), so check the parameter here.
     const exact = await queryTelemetryEvents(env, from, to, [
       {
         kind: 'filter',
         key: '$workers.event.request.url',
         type: 'string',
         operation: 'includes',
-        value: `install=${encodeURIComponent(installId)}`,
+        value: `${urlParam[0]}=${encodeURIComponent(urlParam[1])}`,
       },
     ]);
-    for (const event of exact) add(event, 'install');
+    for (const event of exact) {
+      try {
+        const requestUrl = new URL(event.$workers?.event?.request?.url ?? '');
+        if (requestUrl.searchParams.get(urlParam[0]) === urlParam[1]) add(event, 'install');
+      } catch {
+        // Not a URL: skip.
+      }
+    }
 
     // 2. By network: recent requests, hashed here the same way the install's were.
     let scanned = 0;
@@ -4100,6 +4124,7 @@ async function handleAnalyticsUserRequests(request: Request, env: Env): Promise<
         generatedAt: to,
         hours,
         installId,
+        channel,
         networkKeys: networkKeys.size,
         scanned,
         // False when there were more logged requests in the window than were read.

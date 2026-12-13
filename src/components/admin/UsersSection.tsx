@@ -233,10 +233,31 @@ function PlaceDetail({ title, place, formatAge, now }: { title: string; place: U
   );
 }
 
+/**
+ * The link the streamer actually pasted in OBS. Globe (and Dancefloor) links are
+ * /globe/<channel>?…; the site's 404 page redirects them to /globe/overlay.html?…#channel=<channel>,
+ * which is what the overlay sees and reports. Turn it back. Older overlays (before v0.2.9)
+ * dropped the #channel part, so fall back to the channel the heartbeat reported.
+ */
+function toStreamerUrl(url: string, channel: string | null): string {
+  try {
+    const parsed = new URL(url);
+    const kind = parsed.pathname.match(/^(.*\/(?:globe|dancefloor))\/overlay\.html$/)?.[1];
+    const linkChannel = new URLSearchParams(parsed.hash.slice(1)).get('channel') || channel;
+    if (!kind || !linkChannel || !/^[a-z0-9_]+$/i.test(linkChannel)) return url;
+    parsed.pathname = `${kind}/${linkChannel.toLowerCase()}`;
+    parsed.hash = '';
+    return parsed.toString();
+  } catch {
+    return url;
+  }
+}
+
 /** The URLs an install was seen on: live overlays first, then its latest OBS load, then the settings page. */
 function getUserUrls(user: AdminUser): Array<{ label: string; url: string }> {
   const found: Array<{ label: string; url: string }> = [];
-  const add = (label: string, url: string | null | undefined) => {
+  const add = (label: string, recorded: string | null | undefined) => {
+    const url = recorded ? toStreamerUrl(recorded, user.channel) : null;
     if (url && !found.some((entry) => entry.url === url)) found.push({ label, url });
   };
   for (const entry of user.live) add(`Live ${LIVE_OVERLAY_LABELS[entry.overlay] ?? entry.overlay}`, entry.url);
@@ -301,12 +322,12 @@ const LOGGED_REQUEST_HOURS = [
  */
 function LoggedRequestsDetail({
   credential,
-  installId,
+  target,
   formatAge,
   now,
 }: {
   credential: string;
-  installId: string;
+  target: { installId: string } | { channel: string };
   formatAge: FormatAge;
   now: number;
 }) {
@@ -318,7 +339,7 @@ function LoggedRequestsDetail({
   const load = async () => {
     setLoading(true);
     try {
-      setData(await fetchLoggedRequests(credential, installId, hours));
+      setData(await fetchLoggedRequests(credential, target, hours));
       setError(null);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : 'Unable to read Cloudflare logs.');
@@ -392,8 +413,14 @@ function LoggedRequestsDetail({
                           {entry.obsVersion ? `OBS ${entry.obsVersion}` : isKnown(entry.browser) ? entry.browser : '—'}
                           {isKnown(entry.platform) ? <span className="ops-user-sub">{entry.platform}</span> : null}
                         </td>
-                        <td title={entry.matchedBy === 'install' ? 'Heartbeat with this install ID' : 'Same hashed IP block'}>
-                          {entry.matchedBy === 'install' ? 'Install' : 'IP block'}
+                        <td
+                          title={
+                            entry.matchedBy === 'install'
+                              ? `Heartbeat with this ${'installId' in target ? 'install ID' : 'channel'}`
+                              : 'Same hashed IP block'
+                          }
+                        >
+                          {entry.matchedBy === 'install' ? ('installId' in target ? 'Install' : 'Channel') : 'IP block'}
                         </td>
                       </tr>
                     ))}
@@ -678,11 +705,11 @@ export function UsersSection({
                                   )}
                                 </dd>
                               </div>
-                              {user.installId ? (
+                              {user.installId || user.channel ? (
                                 <LoggedRequestsDetail
-                                  key={user.installId}
+                                  key={user.installId ?? user.channel}
                                   credential={credential}
-                                  installId={user.installId}
+                                  target={user.installId ? { installId: user.installId } : { channel: user.channel! }}
                                   formatAge={formatAge}
                                   now={now}
                                 />

@@ -17,7 +17,7 @@ import {
   type GlobeConfig,
 } from '../lib/globe';
 import { connectTwitchCheckInChat } from '../lib/twitchChat';
-import { getInstallIdFromSearch, startOverlayHeartbeat } from '../lib/analytics';
+import { getInstallIdFromSearch, isAdminPreview, startOverlayHeartbeat } from '../lib/analytics';
 import { FOCUS_ROTATION_MS, FOCUS_HOLD_MS, FOCUS_RESUME_MS, getGlobeFocusCameraDistance } from '../lib/globeAnimation';
 
 const GLOBE_RADIUS = 1;
@@ -1469,6 +1469,11 @@ export function GlobeOverlayPage() {
     setCheckIns([]);
     pendingLocationsRef.current.clear();
 
+    // Opened from the admin page: watch only, never clear the streamer's markers.
+    if (isAdminPreview()) {
+      return;
+    }
+
     void clearGlobeSession(config.sessionId).catch(() => {
       setStatus('Unable to reset globe markers.');
     });
@@ -1546,8 +1551,9 @@ export function GlobeOverlayPage() {
     }
 
     void refreshCheckIns();
-    const intervalId = isLocalRuntime
-      ? window.setInterval(() => void refreshCheckIns(), LOCAL_CHECK_IN_REFRESH_MS)
+    // The admin preview submits nothing, so it reloads to see the streamer's new check-ins.
+    const intervalId = isLocalRuntime || isAdminPreview()
+      ? window.setInterval(() => void refreshCheckIns(), isLocalRuntime ? LOCAL_CHECK_IN_REFRESH_MS : 5_000)
       : null;
 
     return () => {
@@ -1605,7 +1611,8 @@ export function GlobeOverlayPage() {
 
         const pendingKey = `${command.viewerName.toLowerCase()}|${command.locationQuery.toLowerCase()}`;
 
-        if (pendingLocationsRef.current.has(pendingKey)) {
+        // Opened from the admin page: the streamer's own overlay submits check-ins.
+        if (isAdminPreview() || pendingLocationsRef.current.has(pendingKey)) {
           return;
         }
 

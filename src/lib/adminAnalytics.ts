@@ -342,7 +342,9 @@ export interface LoggedRequest {
 export interface LoggedRequests {
   generatedAt: number;
   hours: number;
-  installId: string;
+  installId: string | null;
+  /** Set when looked up by channel (overlays without an install ID, such as Globe links). */
+  channel: string | null;
   /** How many hashed network blocks the install was seen on in the window. */
   networkKeys: number;
   /** Logged requests read to match by network. */
@@ -355,12 +357,13 @@ export interface LoggedRequests {
 /** Admin-only: an install's requests in Cloudflare's request logs, read on demand, never stored. */
 export async function fetchLoggedRequests(
   token: string,
-  installId: string,
+  target: { installId: string } | { channel: string },
   hours: number,
   signal?: AbortSignal,
 ): Promise<LoggedRequests> {
   const url = new URL(`${getApiBaseUrl()}/analytics/users/requests`, window.location.origin);
-  url.searchParams.set('install', installId);
+  if ('installId' in target) url.searchParams.set('install', target.installId);
+  else url.searchParams.set('channel', target.channel);
   url.searchParams.set('hours', String(hours));
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${token.trim()}`, Accept: 'application/json' },

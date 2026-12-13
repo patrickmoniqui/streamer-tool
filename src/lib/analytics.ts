@@ -46,7 +46,7 @@ const SECRET_URL_PARAMS = ['unlock', 'token', 'access_token', 'code', 'key'];
 /** Set by the admin "Open" button: the page reproduces a streamer's setup without counting as them. */
 export const ADMIN_PREVIEW_PARAM = 'adminPreview';
 
-function isAdminPreview(): boolean {
+export function isAdminPreview(): boolean {
   try {
     return new URLSearchParams(window.location.search).has(ADMIN_PREVIEW_PARAM);
   } catch {
@@ -59,7 +59,9 @@ function getReportedPageUrl(): string | null {
   try {
     const url = new URL(window.location.href);
     for (const name of SECRET_URL_PARAMS) url.searchParams.delete(name);
-    url.hash = '';
+    // Globe links keep their channel after # (/globe/<channel> redirects there); drop anything else.
+    const channel = new URLSearchParams(url.hash.slice(1)).get('channel')?.trim().toLowerCase() ?? '';
+    url.hash = /^[a-z0-9_]{1,25}$/.test(channel) ? new URLSearchParams({ channel }).toString() : '';
     return url.toString().slice(0, 1000);
   } catch {
     return null;
@@ -311,14 +313,19 @@ export function startOverlayHeartbeat(options: OverlayHeartbeatOptions): () => v
   const instanceId = createInstallId();
   const installId = options.installId?.trim() || null;
   const heartbeatPath = `${getApiBaseUrl()}/analytics/heartbeat`;
-  // The install also goes in the URL: Cloudflare's request logs keep URLs but not bodies,
-  // so the admin page can find this install's logged heartbeats.
-  const url = installId ? `${heartbeatPath}?install=${encodeURIComponent(installId)}` : heartbeatPath;
+  const channel = options.channel?.trim().toLowerCase() || null;
+  // The install (else the channel, for Globe links) also goes in the URL: Cloudflare's request
+  // logs keep URLs but not bodies, so the admin page can find this overlay's logged heartbeats.
+  const url = installId
+    ? `${heartbeatPath}?install=${encodeURIComponent(installId)}`
+    : channel
+      ? `${heartbeatPath}?channel=${encodeURIComponent(channel)}`
+      : heartbeatPath;
   const basePayload = {
     instanceId,
     overlay: options.overlay,
     installId,
-    channel: options.channel?.trim().toLowerCase() || null,
+    channel,
     profileId: options.profileId?.trim() || null,
     url: getReportedPageUrl(),
     // Which build is running now: auto-update reloads send no load event, only heartbeats.
